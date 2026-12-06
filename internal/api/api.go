@@ -249,6 +249,7 @@ func (h *Handler) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/settings/notifications", h.handleSettingsNotifications)
 	mux.HandleFunc("POST /api/settings/notifications/test", h.handleSettingsNotificationsTest)
 	mux.HandleFunc("GET /api/scans/history", h.handleScansHistory)
+	mux.HandleFunc("GET /api/scans/history/{id}", h.handleScanHistoryDetail)
 	mux.HandleFunc("GET /api/scans/events", h.handleScansEvents)
 	mux.HandleFunc("GET /api/logs", h.handleLogs)
 	mux.HandleFunc("GET /api/tokens", h.handleTokens)
@@ -1203,6 +1204,33 @@ func (h *Handler) handleScansHistory(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.success(w, history)
+}
+
+// handleScanHistoryDetail handles GET /api/scans/history/{id}
+func (h *Handler) handleScanHistoryDetail(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.error(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	idStr := r.PathValue("id")
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil {
+		h.error(w, http.StatusBadRequest, "invalid scan history ID")
+		return
+	}
+
+	record, err := h.store.GetScanHistoryRecord(id)
+	if err != nil {
+		h.error(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if record == nil {
+		h.error(w, http.StatusNotFound, "scan history record not found")
+		return
+	}
+
+	h.success(w, record)
 }
 
 // handleScansEvents handles GET /api/scans/events

@@ -165,7 +165,7 @@ func (s *Storage) GetScanHistoryFiltered(dateStr string, scanType string, query 
 	}
 
 	baseQuery := `
-		SELECT id, network, scan_type, success, status, error, devices_online, devices_joined, devices_returned, devices_left, duration, timestamp, devices_found
+		SELECT id, network, scan_type, success, status, error, devices_online, devices_joined, devices_returned, devices_left, duration, timestamp
 		FROM scan_history
 	`
 	if len(conditions) > 0 {
@@ -183,16 +183,10 @@ func (s *Storage) GetScanHistoryFiltered(dateStr string, scanType string, query 
 	for rows.Next() {
 		var r types.ScanHistoryRecord
 		var successVal int
-		var devicesFoundJSON string
-		err := rows.Scan(&r.ID, &r.Network, &r.ScanType, &successVal, &r.Status, &r.Error, &r.DevicesOnline, &r.DevicesJoined, &r.DevicesReturned, &r.DevicesLeft, &r.Duration, &r.Timestamp, &devicesFoundJSON)
+		err := rows.Scan(&r.ID, &r.Network, &r.ScanType, &successVal, &r.Status, &r.Error, &r.DevicesOnline, &r.DevicesJoined, &r.DevicesReturned, &r.DevicesLeft, &r.Duration, &r.Timestamp)
 		if err == nil {
 			r.Success = successVal != 0
-			if devicesFoundJSON != "" {
-				_ = json.Unmarshal([]byte(devicesFoundJSON), &r.DevicesFound)
-			}
-			if r.DevicesFound == nil {
-				r.DevicesFound = []types.ScanDeviceRecord{}
-			}
+			r.DevicesFound = []types.ScanDeviceRecord{}
 			result = append(result, r)
 		}
 	}
@@ -200,6 +194,35 @@ func (s *Storage) GetScanHistoryFiltered(dateStr string, scanType string, query 
 		return nil, err
 	}
 	return result, nil
+}
+
+// GetScanHistoryRecord returns a single scan history record with full devices_found detail by ID.
+func (s *Storage) GetScanHistoryRecord(id int64) (*types.ScanHistoryRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var r types.ScanHistoryRecord
+	var successVal int
+	var devicesFoundJSON string
+	err := s.db.QueryRow(`
+		SELECT id, network, scan_type, success, status, error, devices_online, devices_joined, devices_returned, devices_left, duration, timestamp, devices_found
+		FROM scan_history
+		WHERE id = ?
+	`, id).Scan(&r.ID, &r.Network, &r.ScanType, &successVal, &r.Status, &r.Error, &r.DevicesOnline, &r.DevicesJoined, &r.DevicesReturned, &r.DevicesLeft, &r.Duration, &r.Timestamp, &devicesFoundJSON)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	r.Success = successVal != 0
+	if devicesFoundJSON != "" {
+		_ = json.Unmarshal([]byte(devicesFoundJSON), &r.DevicesFound)
+	}
+	if r.DevicesFound == nil {
+		r.DevicesFound = []types.ScanDeviceRecord{}
+	}
+	return &r, nil
 }
 
 // GetPresenceEvents returns the chronological presence events, newest first

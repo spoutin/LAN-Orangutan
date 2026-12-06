@@ -1898,6 +1898,25 @@ func TestRecordScanHistoryWithDetails_Filtered(t *testing.T) {
 	if len(todayRecs) != 3 {
 		t.Errorf("expected 3 records today (%s), got %d", todayStr, len(todayRecs))
 	}
+
+	// Verify that list records omit devices_found for performance
+	for _, rec := range todayRecs {
+		if len(rec.DevicesFound) != 0 {
+			t.Errorf("expected DevicesFound to be empty in summary list for id %d, got %d items", rec.ID, len(rec.DevicesFound))
+		}
+	}
+
+	// Verify single record detail fetches devices_found
+	detail, err := s.GetScanHistoryRecord(int64(sweeps[0].ID))
+	if err != nil {
+		t.Fatalf("GetScanHistoryRecord: %v", err)
+	}
+	if detail == nil {
+		t.Fatal("expected detail record, got nil")
+	}
+	if len(detail.DevicesFound) != 1 || detail.DevicesFound[0].Hostname != "desktop" {
+		t.Errorf("expected 1 device with hostname 'desktop', got %+v", detail.DevicesFound)
+	}
 }
 
 func TestTrafficStorage_RecordSeriesRollupPrune(t *testing.T) {

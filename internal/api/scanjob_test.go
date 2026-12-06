@@ -579,6 +579,38 @@ func TestDeepScan_TracksFailedAndWarningStatus(t *testing.T) {
 	if len(resp.Data) != 2 {
 		t.Errorf("expected 2 deep records from API, got %d", len(resp.Data))
 	}
+	if len(resp.Data[0].DevicesFound) != 0 {
+		t.Errorf("expected devices_found to be omitted from summary list, got %d items", len(resp.Data[0].DevicesFound))
+	}
+
+	// Test GET /api/scans/history/{id} detail endpoint
+	detailReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/scans/history/%d", resp.Data[0].ID), nil)
+	detailW := httptest.NewRecorder()
+	h.ServeHTTP(detailW, detailReq)
+	if detailW.Code != http.StatusOK {
+		t.Fatalf("GET /api/scans/history/{id} returned status %d: %s", detailW.Code, detailW.Body.String())
+	}
+	var detailResp struct {
+		Success bool                    `json:"success"`
+		Data    *types.ScanHistoryRecord `json:"data"`
+	}
+	if err := json.NewDecoder(detailW.Body).Decode(&detailResp); err != nil {
+		t.Fatalf("decode detail: %v", err)
+	}
+	if detailResp.Data == nil || detailResp.Data.ID != resp.Data[0].ID {
+		t.Fatalf("expected detail record for ID %d, got %+v", resp.Data[0].ID, detailResp.Data)
+	}
+	if len(detailResp.Data.DevicesFound) != 2 {
+		t.Errorf("expected 2 devices in devices_found, got %d", len(detailResp.Data.DevicesFound))
+	}
+
+	// Test 404 for unknown ID
+	notFoundReq := httptest.NewRequest(http.MethodGet, "/api/scans/history/999999", nil)
+	notFoundW := httptest.NewRecorder()
+	h.ServeHTTP(notFoundW, notFoundReq)
+	if notFoundW.Code != http.StatusNotFound {
+		t.Errorf("expected 404 for unknown ID, got %d", notFoundW.Code)
+	}
 }
 
 type testRemoteRunnerFailure struct {
