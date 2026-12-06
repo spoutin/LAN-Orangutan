@@ -50,6 +50,18 @@ function filterScanHistoryRows(rows, { selectedDay = null, showAll = false, type
     });
 }
 
+function formatScanTimestamp(date) {
+    if (!date) return '';
+    const d = date instanceof Date ? date : new Date(date);
+    if (isNaN(d.getTime())) return '';
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    const h = String(d.getHours()).padStart(2, '0');
+    const min = String(d.getMinutes()).padStart(2, '0');
+    return `${y}-${m}-${day} ${h}:${min}`;
+}
+
 function parseNetworkScanTarget(btn, selectEl = null) {
     if (!btn) return null;
     const network = (typeof btn.getAttribute === 'function' ? btn.getAttribute('data-network') : btn.dataset?.network) || '';
@@ -65,5 +77,5 @@ function parseNetworkScanTarget(btn, selectEl = null) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { formatRelativeTime, isSameDay, filterScanHistoryRows, parseNetworkScanTarget };
+    module.exports = { formatRelativeTime, isSameDay, filterScanHistoryRows, parseNetworkScanTarget, formatScanTimestamp };
 }

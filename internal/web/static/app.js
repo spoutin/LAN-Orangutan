@@ -3880,15 +3880,20 @@ function toggleScanFooter() {
 
 // Scans Page Live Updates & Timeline Rendering
 async function initScansPage() {
+    let lastScanStatus = null;
     scanCoordinator.addListener(progress => {
         if (progress) {
             renderLiveProgressCard(progress);
+            if (lastScanStatus === 'running' && progress.status !== 'running') {
+                refreshScansData();
+            }
+            lastScanStatus = progress.status;
         }
     });
     scanCoordinator.start();
     await refreshScansData();
-    // Poll every 5 seconds
-    setInterval(refreshScansData, 5000);
+    // Poll every 15 seconds when idle (scanCoordinator actively polls progress when running)
+    setInterval(refreshScansData, 15000);
 }
 
 async function refreshScansData() {
@@ -4019,6 +4024,8 @@ function toggleHistoryAllDays() {
     renderScanHistory(rawScanHistory);
 }
 
+let lastRenderedScanHistoryKey = '';
+
 function renderScanHistory(history) {
     const tbody = document.getElementById('scan-history-tbody');
     if (!tbody) return;
@@ -4076,6 +4083,12 @@ function renderScanHistory(history) {
 
     currentScanHistory = filtered;
 
+    const renderKey = `${filtered.length}-${filtered.map(r => `${r.id}:${r.status || r.success}:${r.duration}`).join(',')}`;
+    if (renderKey === lastRenderedScanHistoryKey) {
+        return;
+    }
+    lastRenderedScanHistoryKey = renderKey;
+
     if (filtered.length === 0) {
         const emptyMsg = q ? "No scan history matches your search" : historyShowAll ? "No scan history recorded yet" : "No scans recorded on this day";
         tbody.innerHTML = `<tr><td colspan="9" style="text-align: center; color: var(--text-muted); padding: 1.5rem;">${emptyMsg}</td></tr>`;
@@ -4084,7 +4097,10 @@ function renderScanHistory(history) {
 
     tbody.innerHTML = filtered.map(row => {
         const date = new Date(row.timestamp);
-        const timeStr = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const timeStr = typeof formatScanTimestamp === 'function'
+            ? formatScanTimestamp(date)
+            : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const relativeTime = typeof formatRelativeTime === 'function' ? formatRelativeTime(date) : '';
         const isDeep = row.scan_type === 'deep';
         const typeBadge = isDeep 
             ? `<span class="scan-type-badge scan-type-deep">Deep</span>`
@@ -4099,9 +4115,11 @@ function renderScanHistory(history) {
             statusBadge = `<span class="badge badge-success" style="background: rgba(44, 158, 107, 0.15); color: #2c9e6b; padding: 0.2rem 0.5rem; border-radius: 4px; font-weight: bold; font-size: 0.8rem;">✓ Success</span>`;
         }
 
+        const fullTooltip = `${date.toLocaleString()}${relativeTime ? ` (${relativeTime})` : ''}`;
+
         return `
             <tr class="scan-history-row" data-scan-id="${Number(row.id)}" title="Click to view scan details">
-                <td style="padding: 0.7rem; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums;">${escapeHtml(timeStr)}</td>
+                <td style="padding: 0.7rem; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums;" title="${escapeHtml(fullTooltip)}">${escapeHtml(timeStr)}</td>
                 <td style="padding: 0.7rem; border-bottom: 1px solid var(--border);"><strong>${escapeHtml(row.network)}</strong></td>
                 <td style="padding: 0.7rem; border-bottom: 1px solid var(--border);">${typeBadge}</td>
                 <td style="padding: 0.7rem; border-bottom: 1px solid var(--border);">${statusBadge}</td>
@@ -4203,14 +4221,26 @@ function renderScanModalDevices(devices) {
     }).join('');
 }
 
+let lastRenderedTimelineKey = '';
+
 function renderPresenceTimeline(events) {
     const container = document.getElementById('presence-timeline');
     if (!container) return;
 
     if (!events || events.length === 0) {
-        container.innerHTML = `<div style="text-align: center; color: var(--text-muted); padding: 2rem 0;">No presence changes recorded yet</div>`;
+        if (lastRenderedTimelineKey !== 'empty') {
+            lastRenderedTimelineKey = 'empty';
+            container.innerHTML = `<div style="text-align: center; color: var(--text-muted); padding: 2rem 0;">No presence changes recorded yet</div>`;
+        }
         return;
     }
+
+    const firstEvt = events[0];
+    const timelineKey = `${events.length}-${firstEvt?.id ?? ''}-${firstEvt?.created_at ?? ''}`;
+    if (timelineKey === lastRenderedTimelineKey) {
+        return;
+    }
+    lastRenderedTimelineKey = timelineKey;
 
     const now = new Date();
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());

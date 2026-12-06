@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { formatRelativeTime, isSameDay, filterScanHistoryRows, parseNetworkScanTarget } = require('./scans-view.js');
+const { formatRelativeTime, isSameDay, filterScanHistoryRows, parseNetworkScanTarget, formatScanTimestamp } = require('./scans-view.js');
 
 test('formatRelativeTime formats accurate relative times', () => {
     const now = 1700000000000;
@@ -87,6 +87,17 @@ test('parseNetworkScanTarget parses network and mode from control elements', () 
     assert.deepEqual(target, { network: '10.0.0.0/24', mode: 'deep' });
 
     assert.equal(parseNetworkScanTarget(null), null);
+});
+
+test('formatScanTimestamp formats date as YYYY-MM-DD HH:MM', () => {
+    const d = new Date(2026, 11, 5, 14, 32); // month 11 is December
+    assert.equal(formatScanTimestamp(d), '2026-12-05 14:32');
+
+    const dMorning = new Date(2026, 0, 7, 8, 5); // Jan 7, 08:05
+    assert.equal(formatScanTimestamp(dMorning), '2026-01-07 08:05');
+
+    assert.equal(formatScanTimestamp(null), '');
+    assert.equal(formatScanTimestamp('invalid'), '');
 });
 
 test('isSameDay returns false for invalid dates and scansView helpers are preserved when loaded with app.js', () => {
