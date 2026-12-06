@@ -1819,11 +1819,15 @@ func TestRecordScanHistory_ScopedMetrics(t *testing.T) {
 	if h.DevicesJoined != 1 {
 		t.Errorf("devices_joined = %d, want 1 (only 10.0.0.10)", h.DevicesJoined)
 	}
-	if len(h.DevicesFound) != 2 {
-		t.Fatalf("expected 2 devices found, got %d", len(h.DevicesFound))
+	hRec, err := s.GetScanHistoryRecord(int64(h.ID))
+	if err != nil {
+		t.Fatalf("GetScanHistoryRecord: %v", err)
 	}
-	if h.DevicesFound[0].IP != "10.0.0.10" || h.DevicesFound[0].Vendor != "HP" {
-		t.Errorf("DevicesFound[0] mismatch: %+v", h.DevicesFound[0])
+	if len(hRec.DevicesFound) != 2 {
+		t.Fatalf("expected 2 devices found, got %d", len(hRec.DevicesFound))
+	}
+	if hRec.DevicesFound[0].IP != "10.0.0.10" || hRec.DevicesFound[0].Vendor != "HP" {
+		t.Errorf("DevicesFound[0] mismatch: %+v", hRec.DevicesFound[0])
 	}
 }
 
