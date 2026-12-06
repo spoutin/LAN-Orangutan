@@ -3052,9 +3052,11 @@ async function toggleContinuousScan() {
         'info', 5000);
 }
 
-// Start the view in whatever state the server reports.
-applyContinuousScanState();
-startRefreshCountdownTicker();
+// Start the view in whatever state the server reports (dashboard only).
+if (document.getElementById('devices-tbody') || document.getElementById('continuous-scan-toggle')) {
+    applyContinuousScanState();
+    startRefreshCountdownTicker();
+}
 
 // Keyboard support for the toolbar switch (role="switch" tabindex="0").
 document.addEventListener('keydown', e => {
@@ -3878,6 +3880,8 @@ function toggleScanFooter() {
     });
 })();
 
+let scansPagePollInterval = null;
+
 // Scans Page Live Updates & Timeline Rendering
 async function initScansPage() {
     let lastScanStatus = null;
@@ -3892,8 +3896,18 @@ async function initScansPage() {
     });
     scanCoordinator.start();
     await refreshScansData();
+    if (scansPagePollInterval) clearInterval(scansPagePollInterval);
     // Poll every 15 seconds when idle (scanCoordinator actively polls progress when running)
-    setInterval(refreshScansData, 15000);
+    scansPagePollInterval = setInterval(refreshScansData, 15000);
+
+    const cleanupScansPage = () => {
+        if (scansPagePollInterval) {
+            clearInterval(scansPagePollInterval);
+            scansPagePollInterval = null;
+        }
+    };
+    window.addEventListener('beforeunload', cleanupScansPage, { once: true });
+    window.addEventListener('pagehide', cleanupScansPage, { once: true });
 }
 
 async function refreshScansData() {
@@ -4133,7 +4147,7 @@ function renderScanHistory(history) {
     }).join('');
 }
 
-function openScanDetailModal(scanId) {
+async function openScanDetailModal(scanId) {
     const row = currentScanHistory.find(r => r.id === scanId);
     if (!row) return;
 
@@ -4164,6 +4178,18 @@ function openScanDetailModal(scanId) {
     }
 
     if (searchInput) searchInput.value = '';
+
+    // If devices_found was not loaded in summary, load on-demand
+    if ((!row.devices_found || row.devices_found.length === 0) && row.devices_online > 0) {
+        try {
+            const res = await fetch(`/api/scans/history/${scanId}`);
+            const data = await res.json();
+            if (data && data.success && data.data && data.data.devices_found) {
+                row.devices_found = data.data.devices_found;
+            }
+        } catch (_) {}
+    }
+
     currentScanModalDevices = row.devices_found || [];
 
     if (devSection) devSection.style.display = 'block';
