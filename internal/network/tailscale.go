@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/spoutin/LAN-Orangutan/internal/types"
 )
@@ -168,14 +170,48 @@ func findTailscaleBinary() string {
 	return ""
 }
 
+var tailscaleStatusCache struct {
+	sync.RWMutex
+	status  types.TailscaleStatus
+	expires time.Time
+}
+
+const tailscaleStatusTTL = 10 * time.Second
+
+// ResetTailscaleStatusCache clears the cached Tailscale status.
+func ResetTailscaleStatusCache() {
+	tailscaleStatusCache.Lock()
+	defer tailscaleStatusCache.Unlock()
+	tailscaleStatusCache.status = types.TailscaleStatus{}
+	tailscaleStatusCache.expires = time.Time{}
+}
+
 // GetTailscaleStatus returns the current Tailscale status
 func GetTailscaleStatus() types.TailscaleStatus {
+	tailscaleStatusCache.RLock()
+	if time.Now().Before(tailscaleStatusCache.expires) {
+		st := tailscaleStatusCache.status
+		tailscaleStatusCache.RUnlock()
+		return st
+	}
+	tailscaleStatusCache.RUnlock()
+
+	tailscaleStatusCache.Lock()
+	defer tailscaleStatusCache.Unlock()
+
+	// Double-check under write lock
+	if time.Now().Before(tailscaleStatusCache.expires) {
+		return tailscaleStatusCache.status
+	}
+
 	status := types.TailscaleStatus{}
 
 	// Check if tailscale is installed
 	tailscaleBin := findTailscaleBinaryFunc()
 	if tailscaleBin == "" {
 		status.Installed = false
+		tailscaleStatusCache.status = status
+		tailscaleStatusCache.expires = time.Now().Add(tailscaleStatusTTL)
 		return status
 	}
 	status.Installed = true
@@ -185,12 +221,16 @@ func GetTailscaleStatus() types.TailscaleStatus {
 	if err != nil {
 		// Tailscale is installed but not running, not connected, or wedged.
 		status.Running = false
+		tailscaleStatusCache.status = status
+		tailscaleStatusCache.expires = time.Now().Add(tailscaleStatusTTL)
 		return status
 	}
 
 	var tsStatus tailscaleStatusJSON
 	if err := json.Unmarshal(output, &tsStatus); err != nil {
 		status.Running = false
+		tailscaleStatusCache.status = status
+		tailscaleStatusCache.expires = time.Now().Add(tailscaleStatusTTL)
 		return status
 	}
 
@@ -228,6 +268,8 @@ func GetTailscaleStatus() types.TailscaleStatus {
 		status.ExitNode = tsStatus.ExitNodeStatus.ID
 	}
 
+	tailscaleStatusCache.status = status
+	tailscaleStatusCache.expires = time.Now().Add(tailscaleStatusTTL)
 	return status
 }
 

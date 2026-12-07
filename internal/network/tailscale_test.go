@@ -6,11 +6,13 @@ import (
 )
 
 func TestGetTailscaleStatus_PrefersIPv4ForSelfIP(t *testing.T) {
+	ResetTailscaleStatusCache()
 	origFind := findTailscaleBinaryFunc
 	origRun := runCommandFunc
 	t.Cleanup(func() {
 		findTailscaleBinaryFunc = origFind
 		runCommandFunc = origRun
+		ResetTailscaleStatusCache()
 	})
 
 	findTailscaleBinaryFunc = func() string { return "/usr/bin/tailscale" }
@@ -124,6 +126,7 @@ func TestGetTailscaleDevices_PeersAndStates(t *testing.T) {
 }
 
 func TestGetTailscaleStatus_StatesAndBinaryLookup(t *testing.T) {
+	ResetTailscaleStatusCache()
 	origFind := findTailscaleBinaryFunc
 	origRun := runCommandFunc
 	origLookPath := lookPathFunc
@@ -131,6 +134,7 @@ func TestGetTailscaleStatus_StatesAndBinaryLookup(t *testing.T) {
 		findTailscaleBinaryFunc = origFind
 		runCommandFunc = origRun
 		lookPathFunc = origLookPath
+		ResetTailscaleStatusCache()
 	})
 
 	lookPathFunc = func(file string) (string, error) {
@@ -144,12 +148,14 @@ func TestGetTailscaleStatus_StatesAndBinaryLookup(t *testing.T) {
 	}
 
 	findTailscaleBinaryFunc = func() string { return "" }
+	ResetTailscaleStatusCache()
 	if st := GetTailscaleStatus(); st.Installed || st.Running || st.Connected {
 		t.Fatalf("expected uninstalled status, got %+v", st)
 	}
 
 	findTailscaleBinaryFunc = func() string { return "/usr/bin/tailscale" }
 	runCommandFunc = func(string, ...string) ([]byte, error) { return nil, errors.New("daemon down") }
+	ResetTailscaleStatusCache()
 	if st := GetTailscaleStatus(); !st.Installed || st.Running || st.Connected {
 		t.Fatalf("expected installed/not-running status, got %+v", st)
 	}
@@ -164,6 +170,7 @@ func TestGetTailscaleStatus_StatesAndBinaryLookup(t *testing.T) {
 			"ExitNodeStatus":{"ID":"exit-1"}
 		}`), nil
 	}
+	ResetTailscaleStatusCache()
 	st := GetTailscaleStatus()
 	if !st.Installed || !st.Running || !st.Connected || st.PeerCount != 2 || st.ExitNode != "exit-1" || st.SelfHostname != "mac" || st.TailnetName != "home.ts.net" {
 		t.Fatalf("unexpected running TailscaleStatus: %+v", st)
@@ -172,8 +179,50 @@ func TestGetTailscaleStatus_StatesAndBinaryLookup(t *testing.T) {
 	runCommandFunc = func(string, ...string) ([]byte, error) {
 		return []byte(`{"BackendState":"NeedsLogin"}`), nil
 	}
+	ResetTailscaleStatusCache()
 	st = GetTailscaleStatus()
 	if !st.Running || st.Connected || st.BackendState != "NeedsLogin" {
 		t.Fatalf("unexpected NeedsLogin status: %+v", st)
+	}
+}
+
+func TestGetTailscaleStatus_CachedWithinTTL(t *testing.T) {
+	origFind := findTailscaleBinaryFunc
+	origRun := runCommandFunc
+	t.Cleanup(func() {
+		findTailscaleBinaryFunc = origFind
+		runCommandFunc = origRun
+		ResetTailscaleStatusCache()
+	})
+
+	findTailscaleBinaryFunc = func() string { return "/usr/bin/tailscale" }
+	runs := 0
+	runCommandFunc = func(string, ...string) ([]byte, error) {
+		runs++
+		return []byte(`{
+			"Version":"1.64.0",
+			"BackendState":"Running",
+			"Self":{"HostName":"mac"},
+			"Peer":{}
+		}`), nil
+	}
+
+	ResetTailscaleStatusCache()
+	st1 := GetTailscaleStatus()
+	st2 := GetTailscaleStatus()
+	if runs != 1 {
+		t.Fatalf("expected 1 command run due to caching, got %d", runs)
+	}
+	if !st1.Connected || !st2.Connected {
+		t.Fatal("expected both to report Connected=true")
+	}
+
+	ResetTailscaleStatusCache()
+	st3 := GetTailscaleStatus()
+	if runs != 2 {
+		t.Fatalf("expected 2 command runs after ResetTailscaleStatusCache, got %d", runs)
+	}
+	if !st3.Connected {
+		t.Fatal("expected st3 to report Connected=true")
 	}
 }
