@@ -414,8 +414,9 @@ const scanCoordinator = {
                         showToast(failMsg, 'warning');
                     }
                 }
-                await refreshInPlace();
-                if (typeof refreshConfiguredNetworksInPlace === 'function') {
+                if (document.getElementById('devices-tbody')) {
+                    await refreshInPlace();
+                } else if (typeof refreshConfiguredNetworksInPlace === 'function') {
                     await refreshConfiguredNetworksInPlace();
                 }
                 return;
@@ -432,8 +433,9 @@ const scanCoordinator = {
                 : [];
             if (completedNetworks.some(key => !this.refreshedNetworkKeys.has(key))) {
                 completedNetworks.forEach(key => this.refreshedNetworkKeys.add(key));
-                await refreshInPlace();
-                if (typeof refreshConfiguredNetworksInPlace === 'function') {
+                if (document.getElementById('devices-tbody')) {
+                    await refreshInPlace();
+                } else if (typeof refreshConfiguredNetworksInPlace === 'function') {
                     await refreshConfiguredNetworksInPlace();
                 }
             }
@@ -3905,9 +3907,16 @@ async function initScansPage() {
             clearInterval(scansPagePollInterval);
             scansPagePollInterval = null;
         }
+        if (typeof scanCoordinator !== 'undefined' && scanCoordinator.stop) {
+            scanCoordinator.stop();
+        }
     };
     window.addEventListener('beforeunload', cleanupScansPage, { once: true });
     window.addEventListener('pagehide', cleanupScansPage, { once: true });
+
+    document.querySelectorAll('.header-nav a, .header-brand').forEach(link => {
+        link.addEventListener('click', cleanupScansPage, { capture: true });
+    });
 }
 
 async function refreshScansData() {
