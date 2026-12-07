@@ -299,6 +299,7 @@ func (s *Storage) GetPresenceEventsFiltered(mac, ip, q string) ([]types.Presence
 			FROM device_presence_history
 			WHERE ip LIKE ? OR mac LIKE ? OR hostname LIKE ?
 			ORDER BY created_at DESC
+			LIMIT 100
 		`
 		term := "%" + q + "%"
 		args = append(args, term, term, term)
@@ -319,6 +320,7 @@ func (s *Storage) GetPresenceEventsFiltered(mac, ip, q string) ([]types.Presence
 				FROM device_presence_history
 				WHERE (mac <> '' AND (LOWER(REPLACE(mac, '-', ':')) = ? OR LOWER(REPLACE(mac, '-', ':')) IN (SELECT LOWER(REPLACE(mac, '-', ':')) FROM devices WHERE LOWER(REPLACE(linked_mac, '-', ':')) = ?))) OR ip = ?
 				ORDER BY created_at DESC
+				LIMIT 100
 			`
 			args = append(args, normParent, normParent, ip)
 		} else {
@@ -327,6 +329,7 @@ func (s *Storage) GetPresenceEventsFiltered(mac, ip, q string) ([]types.Presence
 				FROM device_presence_history
 				WHERE (mac <> '' AND LOWER(REPLACE(mac, '-', ':')) = ?) OR ip = ?
 				ORDER BY created_at DESC
+				LIMIT 100
 			`
 			args = append(args, normMAC, ip)
 		}
@@ -335,6 +338,7 @@ func (s *Storage) GetPresenceEventsFiltered(mac, ip, q string) ([]types.Presence
 			SELECT id, ip, mac, hostname, event, duration, created_at
 			FROM device_presence_history
 			ORDER BY created_at DESC
+			LIMIT 100
 		`
 	}
 

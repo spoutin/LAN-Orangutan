@@ -461,6 +461,19 @@ func TestGetPresenceEventsFilteredAndPruning(t *testing.T) {
 		t.Errorf("expected 3 presence events remaining, got %d", len(events))
 	}
 
+	// Verify LIMIT 100 caps large event volumes
+	for i := 0; i < 110; i++ {
+		_, _ = s.db.Exec("INSERT INTO device_presence_history (ip, mac, hostname, event, duration, created_at) VALUES (?, ?, ?, 'join', 0, ?)",
+			"10.0.0.99", "00:11:22:33:44:99", "capped-host", time.Now().Add(time.Duration(i)*time.Second))
+	}
+	cappedEvents, err := s.GetPresenceEventsFiltered("", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cappedEvents) != 100 {
+		t.Errorf("expected GetPresenceEventsFiltered to be capped at 100, got %d", len(cappedEvents))
+	}
+
 	// Verify the stale-pc device was deleted
 	devices := s.GetDevices()
 	if _, ok := devices["10.0.0.5"]; ok {
