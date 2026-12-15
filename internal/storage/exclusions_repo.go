@@ -131,7 +131,8 @@ func (s *Storage) GetScanExclusionByTarget(target string) (*types.ScanExclusion,
 		query += ` OR mac = ?`
 		args = append(args, canonicalTarget)
 	}
-	query += ` LIMIT 1`
+	query += ` ORDER BY (target = ?) DESC LIMIT 1`
+	args = append(args, canonicalTarget)
 
 	err = s.db.QueryRow(query, args...).Scan(
 		&ex.ID,
@@ -181,17 +182,13 @@ func (s *Storage) AddScanExclusion(target, scanMode, notes string) (*types.ScanE
 
 	// If mode is normal (""), remove exclusion and reset devices.scan_mode
 	if mode == types.ScanModeNormal {
+		var exMAC string
+		_ = tx.QueryRow("SELECT mac FROM scan_exclusions WHERE target = ?", canonicalTarget).Scan(&exMAC)
 		if _, err := tx.Exec("DELETE FROM scan_exclusions WHERE target = ?", canonicalTarget); err != nil {
 			return nil, fmt.Errorf("failed to delete scan exclusion: %w", err)
 		}
-		if targetType == "mac" {
-			if _, err := tx.Exec("UPDATE devices SET scan_mode = '' WHERE LOWER(REPLACE(mac, '-', ':')) = ?", canonicalTarget); err != nil {
-				return nil, fmt.Errorf("failed to clear device scan mode: %w", err)
-			}
-		} else {
-			if _, err := tx.Exec("UPDATE devices SET scan_mode = '' WHERE ip = ?", canonicalTarget); err != nil {
-				return nil, fmt.Errorf("failed to clear device scan mode: %w", err)
-			}
+		if err := syncDeviceScanModeLocked(tx, targetType, canonicalTarget, exMAC); err != nil {
+			return nil, fmt.Errorf("failed to sync device scan mode: %w", err)
 		}
 		if err := tx.Commit(); err != nil {
 			return nil, fmt.Errorf("failed to commit: %w", err)
@@ -278,6 +275,90 @@ func (s *Storage) AddScanExclusion(target, scanMode, notes string) (*types.ScanE
 	return &ex, nil
 }
 
+// syncDeviceScanModeLocked updates devices.scan_mode for devices matching target/mac
+// by checking if any remaining active exclusion rules apply to them.
+func syncDeviceScanModeLocked(tx *sql.Tx, targetType, target, mac string) error {
+	normMAC := NormalizeMAC(mac)
+	cleanIP := ""
+	if targetType == "ip" {
+		cleanIP = strings.TrimSpace(target)
+	}
+
+	// If we have an IP but no MAC, try to look up its MAC from devices table
+	if normMAC == "" && cleanIP != "" {
+		var devMAC string
+		if err := tx.QueryRow("SELECT mac FROM devices WHERE ip = ? LIMIT 1", cleanIP).Scan(&devMAC); err == nil && devMAC != "" {
+			normMAC = NormalizeMAC(devMAC)
+		}
+	}
+
+	// If we have a MAC, check active exclusion rules for this host
+	if normMAC != "" {
+		// 1. Check if a MAC-level rule exists for this MAC
+		var macMode string
+		err := tx.QueryRow(`
+			SELECT scan_mode FROM scan_exclusions
+			WHERE (target_type = 'mac' AND target = ?) OR (mac != '' AND mac = ?)
+			LIMIT 1
+		`, normMAC, normMAC).Scan(&macMode)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+
+		if macMode != "" {
+			// A MAC rule is active: set devices with this MAC to this mode
+			if _, err := tx.Exec("UPDATE devices SET scan_mode = ? WHERE LOWER(REPLACE(mac, '-', ':')) = ?", macMode, normMAC); err != nil {
+				return err
+			}
+			return nil
+		}
+
+		// 2. No MAC rule exists. For all devices with this MAC, check if individual IP rules exist
+		rows, err := tx.Query("SELECT ip FROM devices WHERE LOWER(REPLACE(mac, '-', ':')) = ?", normMAC)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		var ips []string
+		for rows.Next() {
+			var ip string
+			if err := rows.Scan(&ip); err == nil && ip != "" {
+				ips = append(ips, ip)
+			}
+		}
+		rows.Close()
+
+		for _, ip := range ips {
+			var ipMode string
+			_ = tx.QueryRow("SELECT scan_mode FROM scan_exclusions WHERE target_type = 'ip' AND target = ? LIMIT 1", ip).Scan(&ipMode)
+			if _, err := tx.Exec("UPDATE devices SET scan_mode = ? WHERE ip = ?", ipMode, ip); err != nil {
+				return err
+			}
+		}
+
+		if cleanIP != "" {
+			var ipMode string
+			_ = tx.QueryRow("SELECT scan_mode FROM scan_exclusions WHERE target_type = 'ip' AND target = ? LIMIT 1", cleanIP).Scan(&ipMode)
+			if _, err := tx.Exec("UPDATE devices SET scan_mode = ? WHERE ip = ?", ipMode, cleanIP); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	// If we only have an IP and no MAC
+	if cleanIP != "" {
+		var ipMode string
+		_ = tx.QueryRow("SELECT scan_mode FROM scan_exclusions WHERE target_type = 'ip' AND target = ? LIMIT 1", cleanIP).Scan(&ipMode)
+		if _, err := tx.Exec("UPDATE devices SET scan_mode = ? WHERE ip = ?", ipMode, cleanIP); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 // DeleteScanExclusion removes an exclusion by ID and clears devices.scan_mode.
 func (s *Storage) DeleteScanExclusion(id int) error {
 	s.mu.Lock()
@@ -301,16 +382,8 @@ func (s *Storage) DeleteScanExclusion(id int) error {
 		return fmt.Errorf("failed to delete scan exclusion: %w", err)
 	}
 
-	// Clear scan_mode on devices
-	if mac != "" {
-		if _, err := tx.Exec("UPDATE devices SET scan_mode = '' WHERE LOWER(REPLACE(mac, '-', ':')) = ?", mac); err != nil {
-			return fmt.Errorf("failed to clear device scan mode: %w", err)
-		}
-	}
-	if targetType == "ip" {
-		if _, err := tx.Exec("UPDATE devices SET scan_mode = '' WHERE ip = ?", target); err != nil {
-			return fmt.Errorf("failed to clear device scan mode: %w", err)
-		}
+	if err := syncDeviceScanModeLocked(tx, targetType, target, mac); err != nil {
+		return fmt.Errorf("failed to sync device scan mode: %w", err)
 	}
 
 	return tx.Commit()
@@ -341,9 +414,9 @@ func (s *Storage) DeleteScanExclusionByTarget(target string) error {
 	var targetType, mac string
 	err = tx.QueryRow(`
 		SELECT id, target_type, mac FROM scan_exclusions
-		WHERE target = ? OR (mac != '' AND mac = ?)
+		WHERE target = ?
 		LIMIT 1
-	`, canonicalTarget, canonicalTarget).Scan(&id, &targetType, &mac)
+	`, canonicalTarget).Scan(&id, &targetType, &mac)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return fmt.Errorf("scan exclusion for target %q not found", target)
@@ -355,21 +428,15 @@ func (s *Storage) DeleteScanExclusionByTarget(target string) error {
 		return fmt.Errorf("failed to delete scan exclusion: %w", err)
 	}
 
-	if mac != "" {
-		if _, err := tx.Exec("UPDATE devices SET scan_mode = '' WHERE LOWER(REPLACE(mac, '-', ':')) = ?", mac); err != nil {
-			return fmt.Errorf("failed to clear device scan mode: %w", err)
-		}
-	}
-	if targetType == "ip" {
-		if _, err := tx.Exec("UPDATE devices SET scan_mode = '' WHERE ip = ?", canonicalTarget); err != nil {
-			return fmt.Errorf("failed to clear device scan mode: %w", err)
-		}
+	if err := syncDeviceScanModeLocked(tx, targetType, canonicalTarget, mac); err != nil {
+		return fmt.Errorf("failed to sync device scan mode: %w", err)
 	}
 
 	return tx.Commit()
 }
 
-// linkPendingExclusionsTx links any pending IP exclusion to the device MAC within a transaction.
+// linkPendingExclusionsTx links any pending IP exclusion to the device MAC within a transaction,
+// and sets the device scan_mode according to any matching IP or MAC exclusion rule.
 func (s *Storage) linkPendingExclusionsTx(tx *sql.Tx, device types.Device) error {
 	if device.IP == "" || device.MAC == "" {
 		return nil
@@ -379,35 +446,65 @@ func (s *Storage) linkPendingExclusionsTx(tx *sql.Tx, device types.Device) error
 		return nil
 	}
 
-	var id int
-	var scanMode string
+	// 1. Check if an existing MAC exclusion exists for this device's MAC
+	var macMode string
+	macFound := false
 	err := tx.QueryRow(`
+		SELECT scan_mode FROM scan_exclusions
+		WHERE (target_type = 'mac' AND target = ?) OR (mac != '' AND mac = ?)
+		LIMIT 1
+	`, normMAC, normMAC).Scan(&macMode)
+	if err == nil && macMode != "" {
+		macFound = true
+	}
+
+	// 2. Check if a pending IP exclusion exists for this device's IP
+	var id int
+	var ipScanMode string
+	err = tx.QueryRow(`
 		SELECT id, scan_mode FROM scan_exclusions
 		WHERE target = ? AND target_type = 'ip' AND (mac = '' OR mac IS NULL)
 		LIMIT 1
-	`, device.IP).Scan(&id, &scanMode)
-	if err == sql.ErrNoRows {
-		return nil
-	}
-	if err != nil {
+	`, device.IP).Scan(&id, &ipScanMode)
+
+	if err == nil {
+		now := time.Now().UTC()
+		if _, updateErr := tx.Exec(`
+			UPDATE scan_exclusions
+			SET mac = ?, updated_at = ?
+			WHERE id = ?
+		`, normMAC, now, id); updateErr != nil {
+			return fmt.Errorf("failed to update scan exclusion mac: %w", updateErr)
+		}
+	} else if err != sql.ErrNoRows {
 		return fmt.Errorf("failed to query pending scan exclusions: %w", err)
 	}
 
-	now := time.Now().UTC()
-	if _, err := tx.Exec(`
-		UPDATE scan_exclusions
-		SET mac = ?, updated_at = ?
-		WHERE id = ?
-	`, normMAC, now, id); err != nil {
-		return fmt.Errorf("failed to update scan exclusion mac: %w", err)
+	// 3. Determine effective scan mode for the device
+	effectiveMode := ""
+	if macFound {
+		effectiveMode = macMode
+	} else if err == nil && ipScanMode != "" {
+		effectiveMode = ipScanMode
+	} else {
+		var existingIPMode string
+		if ipErr := tx.QueryRow(`
+			SELECT scan_mode FROM scan_exclusions
+			WHERE target_type = 'ip' AND target = ?
+			LIMIT 1
+		`, device.IP).Scan(&existingIPMode); ipErr == nil {
+			effectiveMode = existingIPMode
+		}
 	}
 
-	if _, err := tx.Exec(`
-		UPDATE devices
-		SET scan_mode = ?
-		WHERE LOWER(REPLACE(mac, '-', ':')) = ? OR ip = ?
-	`, scanMode, normMAC, device.IP); err != nil {
-		return fmt.Errorf("failed to update device scan mode: %w", err)
+	if effectiveMode != "" {
+		if _, updateDevErr := tx.Exec(`
+			UPDATE devices
+			SET scan_mode = ?
+			WHERE LOWER(REPLACE(mac, '-', ':')) = ? OR ip = ?
+		`, effectiveMode, normMAC, device.IP); updateDevErr != nil {
+			return fmt.Errorf("failed to update device scan mode: %w", updateDevErr)
+		}
 	}
 
 	return nil

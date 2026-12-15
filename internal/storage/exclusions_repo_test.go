@@ -179,8 +179,11 @@ func TestScanExclusionsDeviceSync(t *testing.T) {
 		t.Fatalf("DeleteScanExclusionByTarget failed: %v", err)
 	}
 	dAfterDel := store.GetDevice("192.168.1.20")
+	if dAfterDel == nil {
+		t.Fatalf("expected device, got nil")
+	}
 	if dAfterDel.ScanMode != "skip_deep" {
-		// Inherits from MAC exclusion (same host)
+		t.Fatalf("expected device ScanMode 'skip_deep', got %q", dAfterDel.ScanMode)
 	}
 
 	// Delete the MAC exclusion by ID
@@ -297,5 +300,117 @@ func TestDiscoveryAutoLinkPendingExclusion(t *testing.T) {
 	d := store.GetDevice("192.168.1.42")
 	if d == nil || d.ScanMode != "skip_quick" {
 		t.Fatalf("expected device ScanMode 'skip_quick', got %+v", d)
+	}
+}
+
+func TestDiscoveryMatchingExistingMACExclusion(t *testing.T) {
+	store := newTestStorage(t)
+
+	// MAC exclusion created before the device was ever seen
+	_, err := store.AddScanExclusion("aa:bb:cc:dd:ee:88", "skip_all", "Configured before discovery")
+	if err != nil {
+		t.Fatalf("AddScanExclusion failed: %v", err)
+	}
+
+	// Device sweep discovers this device
+	dev := types.Device{
+		IP:        "192.168.1.88",
+		MAC:       "aa:bb:cc:dd:ee:88",
+		Hostname:  "sensor-88",
+		FirstSeen: time.Now(),
+		LastSeen:  time.Now(),
+	}
+	_, _, err = store.MergeDevices([]types.Device{dev})
+	if err != nil {
+		t.Fatalf("MergeDevices failed: %v", err)
+	}
+
+	d := store.GetDevice("192.168.1.88")
+	if d == nil || d.ScanMode != "skip_all" {
+		t.Fatalf("expected device ScanMode 'skip_all', got %+v", d)
+	}
+}
+
+func TestGetScanExclusionByTarget_ExactMatchPriority(t *testing.T) {
+	store := newTestStorage(t)
+
+	// Create IP rule and MAC rule where the IP rule has the MAC linked
+	_, err := store.AddScanExclusion("192.168.1.90", "skip_quick", "IP rule")
+	if err != nil {
+		t.Fatalf("AddScanExclusion IP failed: %v", err)
+	}
+
+	// Link it to MAC aa:bb:cc:99:99:99
+	dev := types.Device{
+		IP:        "192.168.1.90",
+		MAC:       "aa:bb:cc:99:99:99",
+		FirstSeen: time.Now(),
+		LastSeen:  time.Now(),
+	}
+	if err := store.LinkPendingExclusionsOnDeviceDiscovery(dev); err != nil {
+		t.Fatalf("LinkPendingExclusionsOnDeviceDiscovery failed: %v", err)
+	}
+
+	// Also create a dedicated MAC rule with the same MAC
+	_, err = store.AddScanExclusion("aa:bb:cc:99:99:99", "skip_deep", "MAC rule")
+	if err != nil {
+		t.Fatalf("AddScanExclusion MAC failed: %v", err)
+	}
+
+	// Querying by MAC should return the MAC rule (not the IP rule that has this MAC linked)
+	exMAC, err := store.GetScanExclusionByTarget("aa:bb:cc:99:99:99")
+	if err != nil || exMAC == nil {
+		t.Fatalf("GetScanExclusionByTarget MAC failed: %v", err)
+	}
+	if exMAC.Target != "aa:bb:cc:99:99:99" || exMAC.ScanMode != "skip_deep" {
+		t.Fatalf("expected exact MAC match, got %+v", exMAC)
+	}
+
+	// Querying by IP should return the IP rule
+	exIP, err := store.GetScanExclusionByTarget("192.168.1.90")
+	if err != nil || exIP == nil {
+		t.Fatalf("GetScanExclusionByTarget IP failed: %v", err)
+	}
+	if exIP.Target != "192.168.1.90" || exIP.ScanMode != "skip_quick" {
+		t.Fatalf("expected exact IP match, got %+v", exIP)
+	}
+}
+
+func TestDeleteScanExclusionByTarget_ExactTarget(t *testing.T) {
+	store := newTestStorage(t)
+
+	// Create IP rule and link to MAC
+	_, err := store.AddScanExclusion("192.168.1.91", "skip_quick", "IP rule")
+	if err != nil {
+		t.Fatalf("AddScanExclusion IP failed: %v", err)
+	}
+	dev := types.Device{
+		IP:        "192.168.1.91",
+		MAC:       "aa:bb:cc:91:91:91",
+		FirstSeen: time.Now(),
+		LastSeen:  time.Now(),
+	}
+	if err := store.LinkPendingExclusionsOnDeviceDiscovery(dev); err != nil {
+		t.Fatalf("LinkPendingExclusionsOnDeviceDiscovery failed: %v", err)
+	}
+
+	// Create MAC rule
+	_, err = store.AddScanExclusion("aa:bb:cc:91:91:91", "skip_deep", "MAC rule")
+	if err != nil {
+		t.Fatalf("AddScanExclusion MAC failed: %v", err)
+	}
+
+	// Delete MAC rule by target: should only delete MAC rule, not the IP rule
+	if err := store.DeleteScanExclusionByTarget("aa:bb:cc:91:91:91"); err != nil {
+		t.Fatalf("DeleteScanExclusionByTarget failed: %v", err)
+	}
+
+	// IP rule must still exist
+	remainingIP, err := store.GetScanExclusionByTarget("192.168.1.91")
+	if err != nil || remainingIP == nil {
+		t.Fatalf("expected IP exclusion to still exist, got %v (%+v)", err, remainingIP)
+	}
+	if remainingIP.Target != "192.168.1.91" {
+		t.Fatalf("unexpected remaining exclusion: %+v", remainingIP)
 	}
 }
