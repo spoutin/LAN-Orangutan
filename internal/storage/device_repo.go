@@ -21,7 +21,7 @@ const deviceSelectColumns = `
 	router_source, router_interface, lease_expires, lease_lifetime, router_notes,
 	switch_name, switch_host, switch_port, switch_vlan, switch_link_state, switch_link_speed, switch_duplex, switch_poe_watts, switch_updated_at,
 	traffic_source, rx_rate_bps, tx_rate_bps, wan_rx_rate_bps, wan_tx_rate_bps, wan_rx_bytes, wan_tx_bytes,
-	COALESCE(ips, '[]') AS ips
+	COALESCE(ips, '[]') AS ips, scan_mode
 `
 
 const deviceJoinedSelectColumns = `
@@ -47,7 +47,8 @@ const deviceJoinedSelectColumns = `
 	d.router_source, d.router_interface, d.lease_expires, d.lease_lifetime, d.router_notes,
 	d.switch_name, d.switch_host, d.switch_port, d.switch_vlan, d.switch_link_state, d.switch_link_speed, d.switch_duplex, d.switch_poe_watts, d.switch_updated_at,
 	d.traffic_source, d.rx_rate_bps, d.tx_rate_bps, d.wan_rx_rate_bps, d.wan_tx_rate_bps, d.wan_rx_bytes, d.wan_tx_bytes,
-	COALESCE(d.ips, '[]') AS ips
+	COALESCE(d.ips, '[]') AS ips,
+	COALESCE(NULLIF(p.scan_mode, ''), d.scan_mode) AS scan_mode
 `
 
 const deviceParentJoinClause = `
@@ -96,7 +97,7 @@ func scanDeviceWithExtra(scanner interface {
 		&d.RouterSource, &d.RouterInterface, &leaseExpiresVal, &d.LeaseLifetime, &d.RouterNotes,
 		&d.SwitchName, &d.SwitchHost, &d.SwitchPort, &d.SwitchVLAN, &d.SwitchLinkState, &d.SwitchLinkSpeed, &d.SwitchDuplex, &switchPoEWattsVal, &switchUpdatedAtVal,
 		&trafficSourceVal, &rxRateBpsVal, &txRateBpsVal, &wanRxRateBpsVal, &wanTxRateBpsVal, &wanRxBytesVal, &wanTxBytesVal,
-		&ipsStr,
+		&ipsStr, &d.ScanMode,
 	}
 	dest = append(dest, extra...)
 
@@ -359,6 +360,9 @@ func (s *Storage) UpdateDevice(device *types.Device) error {
 	// Preserve existing user data if device exists
 	existing := s.GetDeviceLocked(device.IP)
 	if existing != nil {
+		if device.ScanMode == "" {
+			device.ScanMode = existing.ScanMode
+		}
 		if device.Label == "" {
 			device.Label = existing.Label
 		}
@@ -526,7 +530,7 @@ func (s *Storage) UpdateDevice(device *types.Device) error {
 			switch_name, switch_host, switch_port, switch_vlan, switch_link_state, switch_link_speed, switch_duplex, switch_poe_watts, switch_updated_at,
 			traffic_source, rx_rate_bps, tx_rate_bps,
 			wan_rx_rate_bps, wan_tx_rate_bps, wan_rx_bytes, wan_tx_bytes,
-			ips
+			ips, scan_mode
 		) VALUES (
 			?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?, ?, ?, ?,
@@ -539,9 +543,10 @@ func (s *Storage) UpdateDevice(device *types.Device) error {
 			?, ?, ?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?,
 			?, ?, ?, ?,
-			?
+			?, ?
 		)
 		ON CONFLICT(ip) DO UPDATE SET
+			scan_mode = CASE WHEN excluded.scan_mode != '' THEN excluded.scan_mode ELSE devices.scan_mode END,
 			mac = excluded.mac,
 			hostname = excluded.hostname,
 			vendor = excluded.vendor,
@@ -625,7 +630,7 @@ func (s *Storage) UpdateDevice(device *types.Device) error {
 		device.SwitchName, device.SwitchHost, device.SwitchPort, device.SwitchVLAN, device.SwitchLinkState, device.SwitchLinkSpeed, device.SwitchDuplex, device.SwitchPoEWatts, switchUpdatedAtVal,
 		device.TrafficSource, device.RxRateBps, device.TxRateBps,
 		device.WanRxRateBps, device.WanTxRateBps, device.WanRxBytes, device.WanTxBytes,
-		string(ipsJSON))
+		string(ipsJSON), device.ScanMode)
 	return err
 }
 
@@ -1168,6 +1173,9 @@ func (s *Storage) mergeDuplicateDevice(target *types.Device, source *types.Devic
 	if target.LinkedMAC == "" && source.LinkedMAC != "" {
 		target.LinkedMAC = source.LinkedMAC
 	}
+	if target.ScanMode == "" && source.ScanMode != "" {
+		target.ScanMode = source.ScanMode
+	}
 
 	// Tier 2: target's values take precedence; fall back to source if target is empty
 	if target.Hostname == "" && source.Hostname != "" {
@@ -1473,7 +1481,7 @@ func (s *Storage) addNewDeviceLocked(tx *sql.Tx, d *types.Device, now time.Time,
 						router_source = ?, router_interface = ?, lease_expires = ?, lease_lifetime = ?, router_notes = ?,
 						switch_name = ?, switch_host = ?, switch_port = ?, switch_vlan = ?, switch_link_state = ?, switch_link_speed = ?, switch_duplex = ?, switch_poe_watts = ?, switch_updated_at = ?,
 						traffic_source = ?, rx_rate_bps = ?, tx_rate_bps = ?, wan_rx_rate_bps = ?, wan_tx_rate_bps = ?, wan_rx_bytes = ?, wan_tx_bytes = ?,
-						ips = ?
+						ips = ?, scan_mode = ?
 					WHERE ip = ?
 				`, old.Hostname, old.Vendor, old.Type, boolToInt(old.WebUI), string(risksJSON),
 					old.Label, old.Notes, old.Group, old.CustomHostname, old.CustomWebURL,
@@ -1488,7 +1496,7 @@ func (s *Storage) addNewDeviceLocked(tx *sql.Tx, d *types.Device, now time.Time,
 					old.RouterSource, old.RouterInterface, leaseExpiresVal, old.LeaseLifetime, old.RouterNotes,
 					old.SwitchName, old.SwitchHost, old.SwitchPort, old.SwitchVLAN, old.SwitchLinkState, old.SwitchLinkSpeed, old.SwitchDuplex, old.SwitchPoEWatts, switchUpdatedAtVal,
 					old.TrafficSource, old.RxRateBps, old.TxRateBps, old.WanRxRateBps, old.WanTxRateBps, old.WanRxBytes, old.WanTxBytes,
-					string(ipsJSON),
+					string(ipsJSON), old.ScanMode,
 					oldIP)
 				return false, false, err
 			}
@@ -1530,7 +1538,7 @@ func (s *Storage) addNewDeviceLocked(tx *sql.Tx, d *types.Device, now time.Time,
 			switch_name, switch_host, switch_port, switch_vlan, switch_link_state, switch_link_speed, switch_duplex, switch_poe_watts, switch_updated_at,
 			traffic_source, rx_rate_bps, tx_rate_bps,
 			wan_rx_rate_bps, wan_tx_rate_bps, wan_rx_bytes, wan_tx_bytes,
-			ips
+			ips, scan_mode
 		) VALUES (
 			?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?, ?, ?, ?,
@@ -1543,7 +1551,7 @@ func (s *Storage) addNewDeviceLocked(tx *sql.Tx, d *types.Device, now time.Time,
 			?, ?, ?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?,
 			?, ?, ?, ?,
-			?
+			?, ?
 		)
 	`, d.IP, d.MAC, d.Hostname, d.Vendor, d.Type, boolToInt(d.WebUI), string(risksJSON),
 		d.Label, d.Notes, d.Group, d.CustomHostname, d.CustomWebURL, d.CustomType,
@@ -1557,9 +1565,13 @@ func (s *Storage) addNewDeviceLocked(tx *sql.Tx, d *types.Device, now time.Time,
 		d.SwitchName, d.SwitchHost, d.SwitchPort, d.SwitchVLAN, d.SwitchLinkState, d.SwitchLinkSpeed, d.SwitchDuplex, d.SwitchPoEWatts, switchUpdatedAtVal,
 		d.TrafficSource, d.RxRateBps, d.TxRateBps,
 		d.WanRxRateBps, d.WanTxRateBps, d.WanRxBytes, d.WanTxBytes,
-		string(ipsJSON))
+		string(ipsJSON), d.ScanMode)
 	if err != nil {
 		return false, false, err
+	}
+
+	if d.IP != "" && d.MAC != "" {
+		_ = s.linkPendingExclusionsTx(tx, *d)
 	}
 
 	if isNew {
