@@ -238,6 +238,10 @@ func (h *Handler) routes() *http.ServeMux {
 	mux.HandleFunc("PUT /api/device", h.handleDevice)
 	mux.HandleFunc("DELETE /api/device", h.handleDevice)
 	mux.HandleFunc("GET /api/networks", h.handleNetworks)
+	mux.HandleFunc("GET /api/scan/exclusions", h.handleScanExclusions)
+	mux.HandleFunc("POST /api/scan/exclusions", h.handleScanExclusions)
+	mux.HandleFunc("DELETE /api/scan/exclusions/{id}", h.handleScanExclusionDelete)
+	mux.HandleFunc("POST /api/scan/exclusions/{id}", h.handleScanExclusionDelete)
 	mux.HandleFunc("POST /api/scan", h.handleScan)
 	mux.HandleFunc("POST /api/scan/start", h.handleScanStart)
 	mux.HandleFunc("GET /api/scan/progress", h.handleScanProgress)
@@ -583,6 +587,7 @@ func (h *Handler) handleDevice(w http.ResponseWriter, r *http.Request) {
 			CustomOS        *string `json:"custom_os"`
 			CustomOSVersion *string `json:"custom_os_version"`
 			CustomOSFamily  *string `json:"custom_os_family"`
+			ScanMode        *string `json:"scan_mode"`
 		}
 		if !h.decodeJSONBody(w, r, &req) {
 			return
@@ -599,6 +604,13 @@ func (h *Handler) handleDevice(w http.ResponseWriter, r *http.Request) {
 		if ip == "" {
 			h.error(w, http.StatusBadRequest, "ip required")
 			return
+		}
+
+		if req.ScanMode != nil {
+			if _, err := storage.ValidateScanMode(*req.ScanMode); err != nil {
+				h.error(w, http.StatusBadRequest, err.Error())
+				return
+			}
 		}
 
 		if req.SSHOverride != nil {
@@ -628,6 +640,29 @@ func (h *Handler) handleDevice(w http.ResponseWriter, r *http.Request) {
 			h.error(w, http.StatusNotFound, err.Error())
 			return
 		}
+
+		if req.ScanMode != nil {
+			normMode, _ := storage.ValidateScanMode(*req.ScanMode)
+			target := ip
+			dev := h.store.GetDevice(ip)
+			if dev != nil && dev.MAC != "" {
+				cleanMAC := storage.NormalizeMAC(dev.MAC)
+				exIP, _ := h.store.GetScanExclusionByTarget(ip)
+				if exIP != nil && exIP.Target == ip {
+					target = ip
+				} else if cleanMAC != "" {
+					target = cleanMAC
+				}
+			}
+			if _, err := h.store.AddScanExclusion(target, normMode, ""); err != nil {
+				h.error(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			if normMode == types.ScanModeNormal {
+				_ = h.store.DeleteScanExclusionByTarget(ip)
+			}
+		}
+
 		h.success(w, map[string]string{"message": "device updated"})
 
 	case http.MethodDelete:
