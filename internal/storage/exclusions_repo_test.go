@@ -557,3 +557,62 @@ func TestProcessMissingDevices_ExemptsQuickScanExclusions(t *testing.T) {
 		t.Errorf("expected 192.168.1.102 to stay online (1) with 0 missed sweeps, got online=%d missed=%d", online102, missed102)
 	}
 }
+
+func TestProcessMissingDevices_DualExclusionNoDuplicates(t *testing.T) {
+	store := newTestStorage(t)
+
+	// Create a device with both an IP exclusion and a MAC exclusion in scan_exclusions
+	dev := types.Device{
+		IP:        "192.168.1.66",
+		MAC:       "aa:bb:cc:66:66:66",
+		Hostname:  "dual-excluded",
+		FirstSeen: time.Now().Add(-30 * time.Minute),
+		LastSeen:  time.Now().Add(-30 * time.Minute),
+	}
+	if _, _, err := store.MergeDevices([]types.Device{dev}); err != nil {
+		t.Fatalf("MergeDevices: %v", err)
+	}
+
+	// Set missed_sweeps = 2 directly so the next missed sweep triggers leave
+	if _, err := store.db.Exec(`UPDATE devices SET missed_sweeps = 2 WHERE ip = '192.168.1.66'`); err != nil {
+		t.Fatalf("update missed_sweeps: %v", err)
+	}
+
+	// Insert both an IP exclusion rule and a MAC exclusion rule in scan_exclusions (skip_deep)
+	// (Note: devices with skip_deep are NOT exempt from missed sweep offline detection)
+	if _, err := store.AddScanExclusion("192.168.1.66", "skip_deep", "IP rule"); err != nil {
+		t.Fatalf("AddScanExclusion IP: %v", err)
+	}
+	if _, err := store.AddScanExclusion("aa:bb:cc:66:66:66", "skip_deep", "MAC rule"); err != nil {
+		t.Fatalf("AddScanExclusion MAC: %v", err)
+	}
+
+	// Verify both rules exist in scan_exclusions
+	var count int
+	if err := store.db.QueryRow(`SELECT count(*) FROM scan_exclusions WHERE target = '192.168.1.66' OR target = 'aa:bb:cc:66:66:66'`).Scan(&count); err != nil {
+		t.Fatalf("query scan_exclusions count: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("expected 2 scan_exclusions rows, got %d", count)
+	}
+
+	// Process missing devices. If ProcessMissingDevices used a naive LEFT JOIN, this host
+	// would produce two candidate rows, inflating leftCount and inserting duplicate leave events.
+	leftCount, err := store.ProcessMissingDevices([]string{"192.168.1.0/24"}, nil)
+	if err != nil {
+		t.Fatalf("ProcessMissingDevices: %v", err)
+	}
+	if leftCount != 1 {
+		t.Fatalf("expected leftCount = 1, got %d (duplicate rows detected)", leftCount)
+	}
+
+	// Verify device_presence_history has exactly one leave event
+	var eventCount int
+	if err := store.db.QueryRow(`SELECT count(*) FROM device_presence_history WHERE ip = '192.168.1.66' AND event = 'leave'`).Scan(&eventCount); err != nil {
+		t.Fatalf("query presence events: %v", err)
+	}
+	if eventCount != 1 {
+		t.Fatalf("expected exactly 1 leave event, got %d", eventCount)
+	}
+}
+

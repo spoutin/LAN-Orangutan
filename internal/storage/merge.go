@@ -470,10 +470,8 @@ func (s *Storage) ProcessMissingDevices(scannedNetworks []string, activeIPs []st
 	}
 
 	rows, err := tx.Query(`
-		SELECT d.ip, d.mac, d.hostname, d.last_seen, d.missed_sweeps, d.last_presence_change,
-		       COALESCE(e.scan_mode, d.scan_mode, '')
+		SELECT d.ip, d.mac, d.hostname, d.last_seen, d.missed_sweeps, d.last_presence_change, COALESCE(d.scan_mode, '')
 		FROM devices d
-		LEFT JOIN scan_exclusions e ON (e.target = d.ip OR (e.target_type = 'mac' AND e.target = LOWER(REPLACE(d.mac, '-', ':'))))
 		WHERE d.is_online = 1
 	`)
 	if err != nil {
@@ -569,7 +567,7 @@ func (s *Storage) ProcessMissingDevices(scannedNetworks []string, activeIPs []st
 	}
 
 	// Also check secondary attachments across all devices for any IP belonging to the scanned networks
-	attRows, err := tx.Query(`SELECT ip, mac, hostname, COALESCE(address_history, '[]'), COALESCE(ips, '[]') FROM devices WHERE instr(ips, '[') > 0`)
+	attRows, err := tx.Query(`SELECT ip, mac, hostname, COALESCE(address_history, '[]'), COALESCE(ips, '[]'), COALESCE(scan_mode, '') FROM devices WHERE instr(ips, '[') > 0`)
 	if err != nil {
 		return 0, err
 	}
@@ -586,8 +584,8 @@ func (s *Storage) ProcessMissingDevices(scannedNetworks []string, activeIPs []st
 	var updates []devAttachmentUpdate
 
 	for attRows.Next() {
-		var pIP, mac, hostname, ahJSON, ipsJSON string
-		if sErr := attRows.Scan(&pIP, &mac, &hostname, &ahJSON, &ipsJSON); sErr != nil {
+		var pIP, mac, hostname, ahJSON, ipsJSON, devScanMode string
+		if sErr := attRows.Scan(&pIP, &mac, &hostname, &ahJSON, &ipsJSON, &devScanMode); sErr != nil {
 			attRows.Close()
 			return 0, sErr
 		}
@@ -632,14 +630,6 @@ func (s *Storage) ProcessMissingDevices(scannedNetworks []string, activeIPs []st
 				changed = true
 			} else {
 				// Check if the device or attachment has skip_quick or skip_all
-				var devScanMode string
-				_ = tx.QueryRow(`
-					SELECT COALESCE(e.scan_mode, d.scan_mode, '')
-					FROM devices d
-					LEFT JOIN scan_exclusions e ON (e.target = d.ip OR (e.target_type = 'mac' AND e.target = LOWER(REPLACE(d.mac, '-', ':'))))
-					WHERE d.ip = ?
-					LIMIT 1
-				`, pIP).Scan(&devScanMode)
 				if devScanMode == types.ScanModeSkipQuick || devScanMode == types.ScanModeSkipAll {
 					surviving = append(surviving, att)
 					continue
