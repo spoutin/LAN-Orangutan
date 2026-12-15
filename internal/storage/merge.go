@@ -470,9 +470,11 @@ func (s *Storage) ProcessMissingDevices(scannedNetworks []string, activeIPs []st
 	}
 
 	rows, err := tx.Query(`
-		SELECT ip, mac, hostname, last_seen, missed_sweeps, last_presence_change
-		FROM devices
-		WHERE is_online = 1
+		SELECT d.ip, d.mac, d.hostname, d.last_seen, d.missed_sweeps, d.last_presence_change,
+		       COALESCE(e.scan_mode, d.scan_mode, '')
+		FROM devices d
+		LEFT JOIN scan_exclusions e ON (e.target = d.ip OR (e.target_type = 'mac' AND e.target = LOWER(REPLACE(d.mac, '-', ':'))))
+		WHERE d.is_online = 1
 	`)
 	if err != nil {
 		return 0, err
@@ -491,7 +493,11 @@ func (s *Storage) ProcessMissingDevices(scannedNetworks []string, activeIPs []st
 	var candidates []missingDevice
 	for rows.Next() {
 		var md missingDevice
-		if err := rows.Scan(&md.ip, &md.mac, &md.hostname, &md.lastSeen, &md.missedSweeps, &md.lastPresenceChange); err == nil {
+		var scanMode string
+		if err := rows.Scan(&md.ip, &md.mac, &md.hostname, &md.lastSeen, &md.missedSweeps, &md.lastPresenceChange, &scanMode); err == nil {
+			if scanMode == types.ScanModeSkipQuick || scanMode == types.ScanModeSkipAll {
+				continue
+			}
 			if !activeMap[md.ip] {
 				ip := net.ParseIP(md.ip)
 				if ip != nil {
@@ -625,6 +631,30 @@ func (s *Storage) ProcessMissingDevices(scannedNetworks []string, activeIPs []st
 				surviving = append(surviving, att)
 				changed = true
 			} else {
+				// Check if the device or attachment has skip_quick or skip_all
+				var devScanMode string
+				_ = tx.QueryRow(`
+					SELECT COALESCE(e.scan_mode, d.scan_mode, '')
+					FROM devices d
+					LEFT JOIN scan_exclusions e ON (e.target = d.ip OR (e.target_type = 'mac' AND e.target = LOWER(REPLACE(d.mac, '-', ':'))))
+					WHERE d.ip = ?
+					LIMIT 1
+				`, pIP).Scan(&devScanMode)
+				if devScanMode == types.ScanModeSkipQuick || devScanMode == types.ScanModeSkipAll {
+					surviving = append(surviving, att)
+					continue
+				}
+				var attScanMode string
+				_ = tx.QueryRow(`
+					SELECT scan_mode FROM scan_exclusions
+					WHERE target_type = 'ip' AND target = ? AND scan_mode IN ('skip_quick', 'skip_all')
+					LIMIT 1
+				`, att.IP).Scan(&attScanMode)
+				if attScanMode != "" {
+					surviving = append(surviving, att)
+					continue
+				}
+
 				// Missed this sweep
 				att.MissedSweeps++
 				if att.MissedSweeps >= 2 {

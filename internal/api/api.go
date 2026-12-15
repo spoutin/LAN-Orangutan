@@ -76,6 +76,12 @@ type Handler struct {
 // NewHandler creates a new API handler
 func NewHandler(store *storage.Storage, cfg *config.Config) *Handler {
 	s := scanner.New(cfg.Scanning.MinScanInterval, cfg.Scanning.EnableServiceDetection, cfg.Scanning.EnablePortScan, cfg.Scanning.PortScanRange)
+	if store != nil {
+		s.SetExclusionResolver(func(ip, mac string) string {
+			mode, _ := store.ResolveActiveExclusion(ip, mac)
+			return mode
+		})
+	}
 	if cfg.RemoteScanners.Enable {
 		s.SetRemoteRunner(remotescan.NewRunner(cfg.RemoteScanners))
 	}
@@ -336,7 +342,7 @@ func (h *Handler) handleDeviceDeepScan(w http.ResponseWriter, r *http.Request) {
 		h.error(w, http.StatusBadRequest, "device is not in a configured scan network")
 		return
 	}
-	h.job = h.startScanJobWithDeadline([]string{cidr}, false, scanModeDeep, time.Time{}, nil, []types.Device{*device})
+	h.job = h.startScanJobWithDeadline([]string{cidr}, false, scanModeDeep, time.Time{}, nil, []types.Device{*device}, true)
 	h.success(w, h.job.snapshot(h.cfg, h.store))
 }
 
@@ -984,7 +990,14 @@ func (h *Handler) executeNetworkSweep(ctx context.Context, cidr string) (*types.
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
-	result, err := h.scanner.Scan(ctx, cidr)
+	var excludeIPs []string
+	if h.store != nil {
+		if ips, err := h.store.GetQuickScanExcludedIPs(cidr); err == nil {
+			excludeIPs = ips
+		}
+	}
+
+	result, err := h.scanner.ScanWithExclusions(ctx, cidr, excludeIPs)
 	if err != nil {
 		h.notifyRemoteScannerFailure(cidr, cidr, err)
 		h.store.SetNetworkScanError(cidr, err.Error())

@@ -2,8 +2,10 @@ package storage
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net"
+	"sort"
 	"strings"
 	"time"
 
@@ -558,4 +560,158 @@ func (s *Storage) ResolveActiveExclusion(ip, mac string) (string, bool) {
 	}
 
 	return "", false
+}
+
+// GetQuickScanExclusions returns all scan exclusions configured with skip_quick or skip_all.
+func (s *Storage) GetQuickScanExclusions() ([]types.ScanExclusion, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.Query(`
+		SELECT id, target, target_type, mac, scan_mode, notes, created_at, updated_at
+		FROM scan_exclusions
+		WHERE scan_mode IN ('skip_quick', 'skip_all')
+		ORDER BY id ASC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query quick scan exclusions: %w", err)
+	}
+	defer rows.Close()
+
+	exclusions := make([]types.ScanExclusion, 0)
+	for rows.Next() {
+		var ex types.ScanExclusion
+		var macVal, notesVal sql.NullString
+		if err := rows.Scan(
+			&ex.ID,
+			&ex.Target,
+			&ex.TargetType,
+			&macVal,
+			&ex.ScanMode,
+			&notesVal,
+			&ex.CreatedAt,
+			&ex.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("failed to scan exclusion row: %w", err)
+		}
+		if macVal.Valid {
+			ex.MAC = macVal.String
+		}
+		if notesVal.Valid {
+			ex.Notes = notesVal.String
+		}
+		exclusions = append(exclusions, ex)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed iterating quick scan exclusions: %w", err)
+	}
+	return exclusions, nil
+}
+
+// GetQuickScanExcludedIPs returns a deduplicated, sorted list of IP addresses in the given CIDR
+// that should be excluded from quick discovery sweeps (mode is skip_quick or skip_all).
+func (s *Storage) GetQuickScanExcludedIPs(cidr string) ([]string, error) {
+	_, ipNet, err := net.ParseCIDR(cidr)
+	if err != nil {
+		return nil, fmt.Errorf("invalid CIDR %q: %w", cidr, err)
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	excludedIPMap := make(map[string]bool)
+
+	// 1. IP exclusions in scan_exclusions
+	rows, err := s.db.Query(`
+		SELECT target
+		FROM scan_exclusions
+		WHERE target_type = 'ip' AND scan_mode IN ('skip_quick', 'skip_all')
+	`)
+	if err == nil {
+		for rows.Next() {
+			var ipStr string
+			if scanErr := rows.Scan(&ipStr); scanErr == nil {
+				ip := net.ParseIP(ipStr)
+				if ip != nil && ipNet.Contains(ip) {
+					excludedIPMap[ipStr] = true
+				}
+			}
+		}
+		rows.Close()
+	}
+
+	// 2. MAC exclusions in scan_exclusions: find IPs for those MACs from devices table
+	macRows, err := s.db.Query(`
+		SELECT target, mac
+		FROM scan_exclusions
+		WHERE (target_type = 'mac' OR (mac != '' AND mac IS NOT NULL))
+		  AND scan_mode IN ('skip_quick', 'skip_all')
+	`)
+	if err == nil {
+		var macs []string
+		for macRows.Next() {
+			var target, mac string
+			if scanErr := macRows.Scan(&target, &mac); scanErr == nil {
+				if m := NormalizeMAC(target); m != "" {
+					macs = append(macs, m)
+				}
+				if m := NormalizeMAC(mac); m != "" {
+					macs = append(macs, m)
+				}
+			}
+		}
+		macRows.Close()
+
+		for _, m := range macs {
+			devRows, devErr := s.db.Query(`SELECT ip, COALESCE(ips, '[]') FROM devices WHERE LOWER(REPLACE(mac, '-', ':')) = ?`, m)
+			if devErr == nil {
+				for devRows.Next() {
+					var pIP, ipsJSON string
+					if devRows.Scan(&pIP, &ipsJSON) == nil {
+						if ip := net.ParseIP(pIP); ip != nil && ipNet.Contains(ip) {
+							excludedIPMap[pIP] = true
+						}
+						var atts []types.IPAttachment
+						if json.Unmarshal([]byte(ipsJSON), &atts) == nil {
+							for _, att := range atts {
+								if aIP := net.ParseIP(att.IP); aIP != nil && ipNet.Contains(aIP) {
+									excludedIPMap[att.IP] = true
+								}
+							}
+						}
+					}
+				}
+				devRows.Close()
+			}
+		}
+	}
+
+	// 3. Devices with scan_mode in skip_quick or skip_all
+	devRows, err := s.db.Query(`SELECT ip, COALESCE(ips, '[]') FROM devices WHERE scan_mode IN ('skip_quick', 'skip_all')`)
+	if err == nil {
+		for devRows.Next() {
+			var pIP, ipsJSON string
+			if devRows.Scan(&pIP, &ipsJSON) == nil {
+				if ip := net.ParseIP(pIP); ip != nil && ipNet.Contains(ip) {
+					excludedIPMap[pIP] = true
+				}
+				var atts []types.IPAttachment
+				if json.Unmarshal([]byte(ipsJSON), &atts) == nil {
+					for _, att := range atts {
+						if aIP := net.ParseIP(att.IP); aIP != nil && ipNet.Contains(aIP) {
+							excludedIPMap[att.IP] = true
+						}
+					}
+				}
+			}
+		}
+		devRows.Close()
+	}
+
+	result := make([]string, 0, len(excludedIPMap))
+	for ip := range excludedIPMap {
+		result = append(result, ip)
+	}
+	sort.Strings(result)
+	return result, nil
 }

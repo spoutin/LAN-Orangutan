@@ -414,3 +414,146 @@ func TestDeleteScanExclusionByTarget_ExactTarget(t *testing.T) {
 		t.Fatalf("unexpected remaining exclusion: %+v", remainingIP)
 	}
 }
+
+func TestGetQuickScanExclusionsAndExcludedIPs(t *testing.T) {
+	store := newTestStorage(t)
+
+	// Add various exclusions
+	_, err := store.AddScanExclusion("192.168.1.10", "skip_deep", "PLC")
+	if err != nil {
+		t.Fatalf("AddScanExclusion failed: %v", err)
+	}
+	_, err = store.AddScanExclusion("192.168.1.20", "skip_quick", "Slow IoT")
+	if err != nil {
+		t.Fatalf("AddScanExclusion failed: %v", err)
+	}
+	_, err = store.AddScanExclusion("192.168.1.30", "skip_all", "Sensitive equipment")
+	if err != nil {
+		t.Fatalf("AddScanExclusion failed: %v", err)
+	}
+	_, err = store.AddScanExclusion("10.0.0.5", "skip_all", "Other subnet host")
+	if err != nil {
+		t.Fatalf("AddScanExclusion failed: %v", err)
+	}
+
+	// Also add a MAC exclusion for a known device in 192.168.1.0/24
+	dev := types.Device{
+		IP:        "192.168.1.40",
+		MAC:       "aa:bb:cc:dd:ee:40",
+		FirstSeen: time.Now(),
+		LastSeen:  time.Now(),
+	}
+	_, _, err = store.MergeDevices([]types.Device{dev})
+	if err != nil {
+		t.Fatalf("MergeDevices failed: %v", err)
+	}
+	_, err = store.AddScanExclusion("aa:bb:cc:dd:ee:40", "skip_quick", "Medical monitor")
+	if err != nil {
+		t.Fatalf("AddScanExclusion MAC failed: %v", err)
+	}
+
+	// Verify GetQuickScanExclusions returns only skip_quick and skip_all
+	quickEx, err := store.GetQuickScanExclusions()
+	if err != nil {
+		t.Fatalf("GetQuickScanExclusions failed: %v", err)
+	}
+	if len(quickEx) != 4 {
+		t.Fatalf("expected 4 quick exclusions, got %d: %+v", len(quickEx), quickEx)
+	}
+	for _, ex := range quickEx {
+		if ex.ScanMode != types.ScanModeSkipQuick && ex.ScanMode != types.ScanModeSkipAll {
+			t.Fatalf("unexpected scan mode %q in quick exclusions", ex.ScanMode)
+		}
+	}
+
+	// Verify GetQuickScanExcludedIPs for 192.168.1.0/24
+	ips, err := store.GetQuickScanExcludedIPs("192.168.1.0/24")
+	if err != nil {
+		t.Fatalf("GetQuickScanExcludedIPs failed: %v", err)
+	}
+	expectedIPs := []string{"192.168.1.20", "192.168.1.30", "192.168.1.40"}
+	if len(ips) != len(expectedIPs) {
+		t.Fatalf("expected excluded IPs %v, got %v", expectedIPs, ips)
+	}
+	for i, expected := range expectedIPs {
+		if ips[i] != expected {
+			t.Errorf("ips[%d] = %s, want %s", i, ips[i], expected)
+		}
+	}
+}
+
+func TestProcessMissingDevices_ExemptsQuickScanExclusions(t *testing.T) {
+	store := newTestStorage(t)
+
+	// Add 3 devices: normal, skip_quick, skip_all
+	devNormal := types.Device{
+		IP:        "192.168.1.100",
+		MAC:       "00:11:22:33:44:01",
+		Hostname:  "host-normal",
+		FirstSeen: time.Now().Add(-10 * time.Minute),
+		LastSeen:  time.Now().Add(-10 * time.Minute),
+	}
+	devSkipQuick := types.Device{
+		IP:        "192.168.1.101",
+		MAC:       "00:11:22:33:44:02",
+		Hostname:  "host-skip-quick",
+		FirstSeen: time.Now().Add(-10 * time.Minute),
+		LastSeen:  time.Now().Add(-10 * time.Minute),
+	}
+	devSkipAll := types.Device{
+		IP:        "192.168.1.102",
+		MAC:       "00:11:22:33:44:03",
+		Hostname:  "host-skip-all",
+		FirstSeen: time.Now().Add(-10 * time.Minute),
+		LastSeen:  time.Now().Add(-10 * time.Minute),
+	}
+
+	_, _, err := store.MergeDevices([]types.Device{devNormal, devSkipQuick, devSkipAll})
+	if err != nil {
+		t.Fatalf("MergeDevices failed: %v", err)
+	}
+
+	// Add exclusions for 101 and 102
+	if _, err := store.AddScanExclusion("192.168.1.101", "skip_quick", "test"); err != nil {
+		t.Fatalf("AddScanExclusion failed: %v", err)
+	}
+	if _, err := store.AddScanExclusion("192.168.1.102", "skip_all", "test"); err != nil {
+		t.Fatalf("AddScanExclusion failed: %v", err)
+	}
+
+	// Run sweeps 1, 2, 3 where nobody is seen
+	for sweep := 1; sweep <= 3; sweep++ {
+		_, err := store.ProcessMissingDevices([]string{"192.168.1.0/24"}, nil)
+		if err != nil {
+			t.Fatalf("ProcessMissingDevices sweep %d failed: %v", sweep, err)
+		}
+	}
+
+	// Check DB records:
+	// devNormal should have is_online = 0
+	var online100, missed100 int
+	if err := store.db.QueryRow(`SELECT is_online, missed_sweeps FROM devices WHERE ip = '192.168.1.100'`).Scan(&online100, &missed100); err != nil {
+		t.Fatalf("query 100 failed: %v", err)
+	}
+	if online100 != 0 {
+		t.Errorf("expected 192.168.1.100 to be offline (0), got %d", online100)
+	}
+
+	// devSkipQuick should stay online = 1, missed_sweeps = 0
+	var online101, missed101 int
+	if err := store.db.QueryRow(`SELECT is_online, missed_sweeps FROM devices WHERE ip = '192.168.1.101'`).Scan(&online101, &missed101); err != nil {
+		t.Fatalf("query 101 failed: %v", err)
+	}
+	if online101 != 1 || missed101 != 0 {
+		t.Errorf("expected 192.168.1.101 to stay online (1) with 0 missed sweeps, got online=%d missed=%d", online101, missed101)
+	}
+
+	// devSkipAll should stay online = 1, missed_sweeps = 0
+	var online102, missed102 int
+	if err := store.db.QueryRow(`SELECT is_online, missed_sweeps FROM devices WHERE ip = '192.168.1.102'`).Scan(&online102, &missed102); err != nil {
+		t.Fatalf("query 102 failed: %v", err)
+	}
+	if online102 != 1 || missed102 != 0 {
+		t.Errorf("expected 192.168.1.102 to stay online (1) with 0 missed sweeps, got online=%d missed=%d", online102, missed102)
+	}
+}

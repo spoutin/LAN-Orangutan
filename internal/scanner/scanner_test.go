@@ -457,3 +457,70 @@ func TestScanner_HooksIsolateMDNSAndIPv6(t *testing.T) {
 		t.Fatalf("ipv6Commands = %v, want 2 hooked calls (solicit + neighbor read)", ipv6Commands)
 	}
 }
+
+func TestScannerExclusionArguments(t *testing.T) {
+	// Verify Nmap args include --exclude when excludeIPs is provided
+	args := buildNmapSweepArgs("192.168.1.0/24", []string{"192.168.1.10", "192.168.1.20"})
+	found := false
+	for i, arg := range args {
+		if arg == "--exclude" && i+1 < len(args) && args[i+1] == "192.168.1.10,192.168.1.20" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected --exclude argument in %v", args)
+	}
+
+	// Verify Nmap args omit --exclude when excludeIPs is empty
+	argsEmpty := buildNmapSweepArgs("192.168.1.0/24", nil)
+	for _, arg := range argsEmpty {
+		if arg == "--exclude" {
+			t.Fatalf("unexpected --exclude argument in %v", argsEmpty)
+		}
+	}
+}
+
+func TestEnrichWithServices_SkipsExcludedDevices(t *testing.T) {
+	devices := []types.Device{
+		{IP: "192.168.1.10", ScanMode: types.ScanModeNormal},
+		{IP: "192.168.1.20", ScanMode: types.ScanModeSkipDeep},
+		{IP: "192.168.1.30", ScanMode: types.ScanModeSkipAll},
+	}
+
+	// EnrichWithServices should not hang or fail, and should skip probing .20 and .30
+	EnrichWithServices(context.Background(), devices)
+
+	// Since nothing is running, .10 gets no ports, but neither should have panicked
+	if devices[1].WebUI || devices[2].WebUI {
+		t.Fatalf("expected excluded devices to have WebUI false")
+	}
+}
+
+func TestFillWindowsNames_SkipsExcludedDevices(t *testing.T) {
+	devices := []types.Device{
+		{IP: "192.168.1.10", ScanMode: types.ScanModeNormal},
+		{IP: "192.168.1.20", ScanMode: types.ScanModeSkipDeep},
+		{IP: "192.168.1.30", ScanMode: types.ScanModeSkipAll},
+	}
+
+	lookedUp := make(map[string]bool)
+	lookup := func(ctx context.Context, ip string) string {
+		lookedUp[ip] = true
+		return "NAME-" + ip
+	}
+
+	fillWindowsNamesWithLookup(context.Background(), devices, lookup)
+
+	if !lookedUp["192.168.1.10"] {
+		t.Errorf("expected 192.168.1.10 to be queried")
+	}
+	if lookedUp["192.168.1.20"] {
+		t.Errorf("expected 192.168.1.20 (skip_deep) NOT to be queried")
+	}
+	if lookedUp["192.168.1.30"] {
+		t.Errorf("expected 192.168.1.30 (skip_all) NOT to be queried")
+	}
+}
+
+

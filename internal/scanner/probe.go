@@ -72,6 +72,10 @@ func EnrichWithServices(ctx context.Context, devices []types.Device) {
 			defer wg.Done()
 			defer func() { <-sem }()
 
+			if d.ScanMode == types.ScanModeSkipDeep || d.ScanMode == types.ScanModeSkipAll {
+				return
+			}
+
 			ports := d.OpenPorts
 			if len(ports) == 0 {
 				ports = probeServices(ctx, d.IP)

@@ -166,6 +166,11 @@ func sanitizeNetBIOSName(raw []byte) string {
 // same category as the reverse DNS lookup the scan already does, and it only
 // touches devices that have no name yet.
 func (s *Scanner) fillWindowsNames(ctx context.Context, devices []types.Device) {
+	for i := range devices {
+		if devices[i].ScanMode == "" && s.exclusionResolver != nil {
+			devices[i].ScanMode = s.exclusionResolver(devices[i].IP, devices[i].MAC)
+		}
+	}
 	lookup := netbiosName
 	if s.hooks.NetBIOSName != nil {
 		lookup = s.hooks.NetBIOSName
@@ -183,6 +188,9 @@ func fillWindowsNamesWithLookup(ctx context.Context, devices []types.Device, loo
 
 	for i := range devices {
 		if devices[i].Hostname != "" {
+			continue
+		}
+		if devices[i].ScanMode == types.ScanModeSkipDeep || devices[i].ScanMode == types.ScanModeSkipAll {
 			continue
 		}
 		wg.Add(1)

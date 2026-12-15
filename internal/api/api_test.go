@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -709,5 +710,64 @@ func TestExecuteNetworkSweep_SharedByHandleScan(t *testing.T) {
 	}
 	if store.GetDevice("10.5.5.1") == nil {
 		t.Fatal("expected discovered device 10.5.5.1 to be merged into store")
+	}
+}
+
+type captureExclusionsRunner struct {
+	mu           sync.Mutex
+	capturedArgs []string
+}
+
+func (r *captureExclusionsRunner) HasRemoteScannerForTarget(string) bool { return true }
+func (r *captureExclusionsRunner) GetGatewayForTarget(string) string     { return "mock" }
+func (r *captureExclusionsRunner) CanRunPrivileged(string) bool          { return false }
+func (r *captureExclusionsRunner) Close() error                          { return nil }
+func (r *captureExclusionsRunner) RunScan(ctx context.Context, target string, args []string) ([]byte, error) {
+	r.mu.Lock()
+	r.capturedArgs = append([]string(nil), args...)
+	r.mu.Unlock()
+	return []byte(`<nmaprun><host><status state="up"/><address addr="192.168.1.99" addrtype="ipv4"/></host></nmaprun>`), nil
+}
+
+func TestExecuteNetworkSweep_PassesExclusionsToScanner(t *testing.T) {
+	store := newScanJobTestStore(t)
+	defer store.Close()
+
+	// Configure quick scan exclusion
+	_, err := store.AddScanExclusion("192.168.1.50", "skip_quick", "Skip in discovery")
+	if err != nil {
+		t.Fatalf("AddScanExclusion failed: %v", err)
+	}
+
+	cfg := config.Default()
+	cfg.RemoteScanners.Enable = true
+	h := newTestHandler(t, store, cfg)
+	defer h.Close()
+
+	runner := &captureExclusionsRunner{}
+	h.scanner.SetRemoteRunner(runner)
+
+	res, err := h.executeNetworkSweep(context.Background(), "192.168.1.0/24")
+	if err != nil {
+		t.Fatalf("executeNetworkSweep failed: %v", err)
+	}
+	if res == nil || !res.Success {
+		t.Fatalf("unexpected scan result: %+v", res)
+	}
+
+	// Verify that runner received --exclude 192.168.1.50
+	runner.mu.Lock()
+	captured := runner.capturedArgs
+	runner.mu.Unlock()
+
+	hasExclude := false
+	for i, arg := range captured {
+		if arg == "--exclude" && i+1 < len(captured) && captured[i+1] == "192.168.1.50" {
+			hasExclude = true
+			break
+		}
+	}
+	if !hasExclude {
+		t.Fatalf("expected --exclude 192.168.1.50 in scanner args, got: %v", captured)
 	}
 }
