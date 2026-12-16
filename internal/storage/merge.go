@@ -201,6 +201,9 @@ func (s *Storage) MergeDevicesWithMoves(discovered []types.Device) ([]types.Devi
 			if err != nil {
 				return nil, nil, nil, err
 			}
+			if existing.IP != "" && existing.MAC != "" {
+				_ = s.linkPendingExclusionsTx(tx, existing)
+			}
 		} else {
 			dev := d
 			dev.NetworkName = s.resolveNetworkNameLocked(d.IP)
@@ -321,6 +324,9 @@ func (s *Storage) MergeSupplemental(discovered []types.Device) error {
 				string(historyJSON), isOnlineVal, lastPresenceChange, existing.IP)
 			if err != nil {
 				return err
+			}
+			if existing.IP != "" && existing.MAC != "" {
+				_ = s.linkPendingExclusionsTx(tx, existing)
 			}
 		} else {
 			dev := d
