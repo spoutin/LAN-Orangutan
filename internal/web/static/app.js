@@ -2411,8 +2411,14 @@ async function saveSidebarDevice() {
                     }
                     const noneEl = stripLeft.querySelector('.connection-none');
                     const hasItems = stripLeft.querySelectorAll('.badge-scan-exclusion, .ssh-indicator, .ansible-indicator, .ssid-badge, .switch-badge').length > 0;
-                    if (noneEl) {
-                        noneEl.style.display = hasItems ? 'none' : '';
+                    if (!hasItems) {
+                        if (noneEl) {
+                            noneEl.style.display = '';
+                        } else {
+                            stripLeft.insertAdjacentHTML('beforeend', '<span class="connection-none" style="color: var(--text-muted); font-size: 0.75rem;">—</span>');
+                        }
+                    } else if (noneEl) {
+                        noneEl.style.display = 'none';
                     }
                 }
             }

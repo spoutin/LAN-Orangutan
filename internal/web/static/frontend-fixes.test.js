@@ -785,4 +785,71 @@ test('scan exclusions settings management: load, add, and delete', async () => {
     assert.ok(deleteCall, 'expected DELETE /api/scan/exclusions/10 call');
 });
 
+test('saveSidebarDevice restores connection-none placeholder when last badge is removed and noneEl was not present', async () => {
+    let insertedHtml = [];
+    let hasBadge = true;
+    const existingBadge = {
+        remove() {
+            hasBadge = false;
+        }
+    };
+
+    const stripLeft = {
+        querySelector(sel) {
+            if (sel === '.badge-scan-exclusion' && hasBadge) return existingBadge;
+            if (sel === '.connection-none') return null; // noneEl not present initially
+            return null;
+        },
+        querySelectorAll(sel) {
+            if (hasBadge) return [existingBadge];
+            return [];
+        },
+        insertAdjacentHTML(position, html) {
+            insertedHtml.push({ position, html });
+        }
+    };
+
+    const subrow = {
+        classList: { contains: c => c === 'device-subrow' },
+        querySelector(sel) {
+            if (sel === '.connection-strip-left') return stripLeft;
+            return null;
+        }
+    };
+
+    const row = {
+        dataset: { ip: '192.168.1.50' },
+        querySelector: () => null,
+        nextElementSibling: subrow
+    };
+
+    const extraElements = {
+        'sb-edit-ip': { value: '192.168.1.50' },
+        'sb-edit-scan-mode': { value: '' },
+    };
+
+    const ctx = loadAppContext(extraElements, {
+        querySelector(sel) {
+            if (sel.includes('192')) {
+                if (sel.startsWith('.device-row')) return row;
+                if (sel.startsWith('.device-subrow')) return subrow;
+            }
+            return null;
+        }
+    });
+
+    ctx.sandbox.fetch = async () => ({
+        ok: true,
+        json: async () => ({ success: true })
+    });
+
+    await ctx.sandbox.saveSidebarDevice();
+
+    assert.equal(insertedHtml.length, 1);
+    assert.equal(insertedHtml[0].position, 'beforeend');
+    assert.match(insertedHtml[0].html, /class="connection-none"/);
+    assert.match(insertedHtml[0].html, />—</);
+});
+
+
 

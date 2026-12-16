@@ -384,6 +384,72 @@ func TestDeviceAPI_ScanMode(t *testing.T) {
 	}
 }
 
+func TestDeviceScanModeResetToNormalClearsBothIPAndMACRules(t *testing.T) {
+	h, cleanup := setupTestHandler(t)
+	defer cleanup()
+
+	dev := types.Device{
+		IP:        "192.168.1.60",
+		MAC:       "aa:bb:cc:60:60:60",
+		Hostname:  "dual-rule-host",
+		FirstSeen: time.Now(),
+		LastSeen:  time.Now(),
+	}
+	if err := h.store.UpdateDevice(&dev); err != nil {
+		t.Fatalf("UpdateDevice: %v", err)
+	}
+
+	// 1. Create explicit MAC rule
+	if _, err := h.store.AddScanExclusion("aa:bb:cc:60:60:60", "skip_all", "MAC exclusion"); err != nil {
+		t.Fatalf("AddScanExclusion MAC: %v", err)
+	}
+
+	// 2. Create IP rule
+	if _, err := h.store.AddScanExclusion("192.168.1.60", "skip_deep", "IP exclusion"); err != nil {
+		t.Fatalf("AddScanExclusion IP: %v", err)
+	}
+
+	// Verify both rules exist
+	exclusions, err := h.store.GetScanExclusions()
+	if err != nil {
+		t.Fatalf("GetScanExclusions: %v", err)
+	}
+	if len(exclusions) != 2 {
+		t.Fatalf("expected 2 exclusions, got %d", len(exclusions))
+	}
+
+	// 3. Reset device scan policy to normal via PUT /api/devices/192.168.1.60
+	resetBody, _ := json.Marshal(map[string]interface{}{
+		"scan_mode": "normal",
+	})
+	req := httptest.NewRequest(http.MethodPut, "/api/devices/192.168.1.60", bytes.NewReader(resetBody))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/devices/192.168.1.60 returned %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Both IP and MAC exclusions should be deleted
+	exclusions, err = h.store.GetScanExclusions()
+	if err != nil {
+		t.Fatalf("GetScanExclusions: %v", err)
+	}
+	if len(exclusions) != 0 {
+		t.Fatalf("expected 0 exclusions after reset to normal, got %d (%+v)", len(exclusions), exclusions)
+	}
+
+	// Device scan_mode in inventory should be cleared
+	storedDev := h.store.GetDevice("192.168.1.60")
+	if storedDev == nil {
+		t.Fatalf("device not found in store")
+	}
+	if storedDev.ScanMode != "" {
+		t.Fatalf("expected device ScanMode '', got %q", storedDev.ScanMode)
+	}
+}
+
 func TestDeviceDeepScan_ManualOverride(t *testing.T) {
 	h, cleanup := setupTestHandler(t)
 	defer cleanup()

@@ -301,6 +301,7 @@ func syncDeviceScanModeLocked(tx *sql.Tx, targetType, target, mac string) error 
 		err := tx.QueryRow(`
 			SELECT scan_mode FROM scan_exclusions
 			WHERE (target_type = 'mac' AND target = ?) OR (mac != '' AND mac = ?)
+			ORDER BY (target_type = 'mac') DESC
 			LIMIT 1
 		`, normMAC, normMAC).Scan(&macMode)
 		if err != nil && err != sql.ErrNoRows {
@@ -454,6 +455,7 @@ func (s *Storage) linkPendingExclusionsTx(tx *sql.Tx, device types.Device) error
 	err := tx.QueryRow(`
 		SELECT scan_mode FROM scan_exclusions
 		WHERE (target_type = 'mac' AND target = ?) OR (mac != '' AND mac = ?)
+		ORDER BY (target_type = 'mac') DESC
 		LIMIT 1
 	`, normMAC, normMAC).Scan(&macMode)
 	if err == nil && macMode != "" {
@@ -540,6 +542,7 @@ func (s *Storage) ResolveActiveExclusion(ip, mac string) (string, bool) {
 		err := s.db.QueryRow(`
 			SELECT scan_mode FROM scan_exclusions
 			WHERE (target_type = 'mac' AND target = ?) OR (mac != '' AND mac = ?)
+			ORDER BY (target_type = 'mac') DESC
 			LIMIT 1
 		`, normMAC, normMAC).Scan(&mode)
 		if err == nil && mode != "" {

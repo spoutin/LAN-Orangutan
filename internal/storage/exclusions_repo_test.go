@@ -262,6 +262,66 @@ func TestResolveActiveExclusion(t *testing.T) {
 	}
 }
 
+func TestResolveActiveExclusion_ExplicitMACPriority(t *testing.T) {
+	store := newTestStorage(t)
+
+	// Add an IP exclusion first
+	_, err := store.AddScanExclusion("192.168.1.100", "skip_quick", "Linked IP rule")
+	if err != nil {
+		t.Fatalf("AddScanExclusion IP failed: %v", err)
+	}
+
+	// Link IP exclusion to MAC
+	dev := types.Device{
+		IP:        "192.168.1.100",
+		MAC:       "aa:bb:cc:11:22:33",
+		FirstSeen: time.Now(),
+		LastSeen:  time.Now(),
+	}
+	if err := store.LinkPendingExclusionsOnDeviceDiscovery(dev); err != nil {
+		t.Fatalf("LinkPendingExclusionsOnDeviceDiscovery failed: %v", err)
+	}
+
+	// Add an explicit MAC exclusion with a different scan mode
+	_, err = store.AddScanExclusion("aa:bb:cc:11:22:33", "skip_deep", "Explicit MAC rule")
+	if err != nil {
+		t.Fatalf("AddScanExclusion MAC failed: %v", err)
+	}
+
+	// ResolveActiveExclusion must return skip_deep (from explicit MAC rule), not skip_quick (from linked IP rule)
+	mode, excluded := store.ResolveActiveExclusion("192.168.1.100", "aa:bb:cc:11:22:33")
+	if !excluded || mode != "skip_deep" {
+		t.Fatalf("expected skip_deep (true) from explicit MAC priority, got %s (%v)", mode, excluded)
+	}
+
+	// Reverse insertion order test
+	store2 := newTestStorage(t)
+	_, err = store2.AddScanExclusion("aa:bb:cc:44:55:66", "skip_deep", "Explicit MAC rule")
+	if err != nil {
+		t.Fatalf("AddScanExclusion MAC failed: %v", err)
+	}
+
+	_, err = store2.AddScanExclusion("192.168.1.101", "skip_quick", "Linked IP rule")
+	if err != nil {
+		t.Fatalf("AddScanExclusion IP failed: %v", err)
+	}
+
+	dev2 := types.Device{
+		IP:        "192.168.1.101",
+		MAC:       "aa:bb:cc:44:55:66",
+		FirstSeen: time.Now(),
+		LastSeen:  time.Now(),
+	}
+	if err := store2.LinkPendingExclusionsOnDeviceDiscovery(dev2); err != nil {
+		t.Fatalf("LinkPendingExclusionsOnDeviceDiscovery failed: %v", err)
+	}
+
+	mode2, excluded2 := store2.ResolveActiveExclusion("192.168.1.101", "aa:bb:cc:44:55:66")
+	if !excluded2 || mode2 != "skip_deep" {
+		t.Fatalf("expected skip_deep (true) from explicit MAC priority in store2, got %s (%v)", mode2, excluded2)
+	}
+}
+
 func TestDiscoveryAutoLinkPendingExclusion(t *testing.T) {
 	store := newTestStorage(t)
 

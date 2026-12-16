@@ -645,8 +645,9 @@ func (h *Handler) handleDevice(w http.ResponseWriter, r *http.Request) {
 			normMode, _ := storage.ValidateScanMode(*req.ScanMode)
 			target := ip
 			dev := h.store.GetDevice(ip)
+			cleanMAC := ""
 			if dev != nil && dev.MAC != "" {
-				cleanMAC := storage.NormalizeMAC(dev.MAC)
+				cleanMAC = storage.NormalizeMAC(dev.MAC)
 				exIP, _ := h.store.GetScanExclusionByTarget(ip)
 				if exIP != nil && exIP.Target == ip {
 					target = ip
@@ -660,6 +661,9 @@ func (h *Handler) handleDevice(w http.ResponseWriter, r *http.Request) {
 			}
 			if normMode == types.ScanModeNormal {
 				_ = h.store.DeleteScanExclusionByTarget(ip)
+				if cleanMAC != "" {
+					_ = h.store.DeleteScanExclusionByTarget(cleanMAC)
+				}
 			}
 		}
 
