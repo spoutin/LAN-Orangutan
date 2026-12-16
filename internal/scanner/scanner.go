@@ -45,12 +45,18 @@ type Scanner struct {
 	minInterval time.Duration
 	// serviceDetection turns on the opt-in probe that identifies devices by
 	// their open ports. Off by default; a scan stays a quiet ping sweep.
-	serviceDetection bool
-	enablePortScan   bool
-	portScanRange    string
-	remoteRunner     RemoteRunner
-	localPrivileged  atomic.Int32 // 0 = unset, 1 = false, 2 = true
-	hooks            Hooks
+	serviceDetection  bool
+	enablePortScan    bool
+	portScanRange     string
+	remoteRunner      RemoteRunner
+	localPrivileged   atomic.Int32 // 0 = unset, 1 = false, 2 = true
+	hooks             Hooks
+	exclusionResolver func(ip, mac string) string
+}
+
+// SetExclusionResolver registers a callback that returns the scan mode for an IP/MAC target.
+func (s *Scanner) SetExclusionResolver(resolver func(ip, mac string) string) {
+	s.exclusionResolver = resolver
 }
 
 // New creates a new Scanner. serviceDetection enables the opt-in port probe
@@ -101,6 +107,11 @@ func (s *Scanner) getInterface(ctx context.Context, cidr string) string {
 }
 
 func (s *Scanner) enrichWithServices(ctx context.Context, devices []types.Device) {
+	for i := range devices {
+		if devices[i].ScanMode == "" && s.exclusionResolver != nil {
+			devices[i].ScanMode = s.exclusionResolver(devices[i].IP, devices[i].MAC)
+		}
+	}
 	if s.hooks.EnrichServices != nil {
 		s.hooks.EnrichServices(ctx, devices)
 		return
@@ -175,8 +186,56 @@ type nmapTimes struct {
 	SRTT string `xml:"srtt,attr"`
 }
 
+func (s *Scanner) isExcludedIP(ip string, excludeIPs []string) bool {
+	for _, ex := range excludeIPs {
+		if ex != "" && ex == ip {
+			return true
+		}
+	}
+	return false
+}
+
+// buildNmapSweepArgs returns the nmap CLI arguments for sweeping a CIDR, optionally excluding IPs.
+func buildNmapSweepArgs(cidr string, excludeIPs []string) []string {
+	args := []string{"-sn", "-n"}
+	var validExcludes []string
+	for _, ip := range excludeIPs {
+		clean := strings.TrimSpace(ip)
+		if clean != "" {
+			validExcludes = append(validExcludes, clean)
+		}
+	}
+	if len(validExcludes) > 0 {
+		args = append(args, "--exclude", strings.Join(validExcludes, ","))
+	}
+	args = append(args, "-oX", "-", cidr)
+	return args
+}
+
+// buildRemoteNmapSweepArgs returns remote nmap CLI arguments for sweeping a CIDR, optionally excluding IPs.
+func buildRemoteNmapSweepArgs(cidr string, excludeIPs []string) []string {
+	args := []string{"-sn"}
+	var validExcludes []string
+	for _, ip := range excludeIPs {
+		clean := strings.TrimSpace(ip)
+		if clean != "" {
+			validExcludes = append(validExcludes, clean)
+		}
+	}
+	if len(validExcludes) > 0 {
+		args = append(args, "--exclude", strings.Join(validExcludes, ","))
+	}
+	args = append(args, "-oX", "-", cidr)
+	return args
+}
+
 // Scan performs a network scan on the given CIDR
 func (s *Scanner) Scan(ctx context.Context, cidr string) (*types.ScanResult, error) {
+	return s.ScanWithExclusions(ctx, cidr, nil)
+}
+
+// ScanWithExclusions performs a network scan on the given CIDR, passing excluded IPs to the sweep
+func (s *Scanner) ScanWithExclusions(ctx context.Context, cidr string, excludeIPs []string) (*types.ScanResult, error) {
 	// Validate CIDR
 	_, _, err := net.ParseCIDR(cidr)
 	if err != nil {
@@ -194,7 +253,7 @@ func (s *Scanner) Scan(ctx context.Context, cidr string) (*types.ScanResult, err
 
 	// If a remote scanner is registered for this CIDR, use it without falling back to local scanning
 	if s.remoteRunner != nil && s.remoteRunner.HasRemoteScannerForTarget(cidr) {
-		devices, scannerName, err := s.scanWithNmap(ctx, cidr)
+		devices, scannerName, err := s.scanWithNmap(ctx, cidr, excludeIPs)
 		if err != nil {
 			return &types.ScanResult{
 				Success:   false,
@@ -220,7 +279,7 @@ func (s *Scanner) Scan(ctx context.Context, cidr string) (*types.ScanResult, err
 	}
 
 	// Try nmap first
-	devices, scanner, err := s.scanWithNmap(ctx, cidr)
+	devices, scanner, err := s.scanWithNmap(ctx, cidr, excludeIPs)
 	if err != nil {
 		if ctx.Err() != nil {
 			return &types.ScanResult{
@@ -232,7 +291,7 @@ func (s *Scanner) Scan(ctx context.Context, cidr string) (*types.ScanResult, err
 			}, nil
 		}
 		// Fallback to arp-scan
-		arpDevices, arpScanner, arpErr := s.scanWithArpScan(ctx, cidr)
+		arpDevices, arpScanner, arpErr := s.scanWithArpScan(ctx, cidr, excludeIPs)
 		if arpErr != nil {
 			return &types.ScanResult{
 				Success:   false,
@@ -294,8 +353,7 @@ func (s *Scanner) scanTailscale(cidr string, startTime time.Time) *types.ScanRes
 }
 
 // scanWithNmap performs a scan using nmap
-func (s *Scanner) scanWithNmap(ctx context.Context, cidr string) ([]types.Device, string, error) {
-	args := []string{"-sn", "-n", "-oX", "-", cidr}
+func (s *Scanner) scanWithNmap(ctx context.Context, cidr string, excludeIPs []string) ([]types.Device, string, error) {
 	var output []byte
 	var err error
 	scannerName := "nmap"
@@ -303,7 +361,7 @@ func (s *Scanner) scanWithNmap(ctx context.Context, cidr string) ([]types.Device
 	if s.remoteRunner != nil && s.remoteRunner.HasRemoteScannerForTarget(cidr) {
 		scannerName = "remote-nmap"
 		// On the edge router, omit -n so Nmap uses the router's local resolver to resolve hostnames
-		remoteArgs := []string{"-sn", "-oX", "-", cidr}
+		remoteArgs := buildRemoteNmapSweepArgs(cidr, excludeIPs)
 		output, err = s.remoteRunner.RunScan(ctx, cidr, remoteArgs)
 		if err != nil {
 			return nil, "", err
@@ -314,6 +372,7 @@ func (s *Scanner) scanWithNmap(ctx context.Context, cidr string) ([]types.Device
 			return nil, "", fmt.Errorf("nmap not found")
 		}
 
+		args := buildNmapSweepArgs(cidr, excludeIPs)
 		// Run nmap with a fast ping sweep and disable reverse DNS (we decouple port scanning to run asynchronously in Stage 2)
 		output, err = s.runCommand(ctx, "nmap", args...)
 		if err != nil {
@@ -348,8 +407,12 @@ func (s *Scanner) scanWithNmap(ctx context.Context, cidr string) ([]types.Device
 			}
 		}
 
-		if device.IP == "" {
+		if device.IP == "" || s.isExcludedIP(device.IP, excludeIPs) {
 			continue
+		}
+
+		if s.exclusionResolver != nil {
+			device.ScanMode = s.exclusionResolver(device.IP, device.MAC)
 		}
 
 		// Get vendor from MAC if not set
@@ -398,7 +461,7 @@ func (s *Scanner) scanWithNmap(ctx context.Context, cidr string) ([]types.Device
 }
 
 // scanWithArpScan performs a scan using arp-scan
-func (s *Scanner) scanWithArpScan(ctx context.Context, cidr string) ([]types.Device, string, error) {
+func (s *Scanner) scanWithArpScan(ctx context.Context, cidr string, excludeIPs []string) ([]types.Device, string, error) {
 	// Check if arp-scan is available
 	if _, err := s.lookPath("arp-scan"); err != nil {
 		return nil, "", fmt.Errorf("arp-scan not found")
@@ -432,13 +495,17 @@ func (s *Scanner) scanWithArpScan(ctx context.Context, cidr string) ([]types.Dev
 		mac := strings.TrimSpace(parts[1])
 
 		// Validate IP
-		if net.ParseIP(ip) == nil {
+		if net.ParseIP(ip) == nil || s.isExcludedIP(ip, excludeIPs) {
 			continue
 		}
 
 		device := types.Device{
 			IP:  ip,
 			MAC: mac,
+		}
+
+		if s.exclusionResolver != nil {
+			device.ScanMode = s.exclusionResolver(device.IP, device.MAC)
 		}
 
 		// Get vendor

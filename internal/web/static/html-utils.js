@@ -49,6 +49,44 @@
         `;
     }
 
+    function renderScanExclusionRowHtml(ex) {
+        const id = escapeHtml(String(ex?.id ?? ''));
+        const target = escapeHtml(ex?.target || '');
+        const mac = ex?.mac ? `<code>${escapeHtml(ex.mac)}</code>` : '<span style="color: var(--text-muted);">—</span>';
+        const notes = ex?.notes ? escapeHtml(ex.notes) : '<span style="color: var(--text-muted);">—</span>';
+        const mode = ex?.scan_mode || 'skip_deep';
+        let modeLabel = 'Normal';
+        let badgeClass = 'badge-scan-excluded';
+        if (mode === 'skip_deep') {
+            modeLabel = 'Skip Deep Scan';
+            badgeClass = 'badge-scan-skip-deep';
+        } else if (mode === 'skip_quick') {
+            modeLabel = 'Skip Quick Scan';
+            badgeClass = 'badge-scan-skip-quick';
+        } else if (mode === 'skip_all') {
+            modeLabel = 'Exclude from All Scans';
+            badgeClass = 'badge-scan-excluded';
+        } else if (mode) {
+            modeLabel = String(mode);
+        }
+        const createdDate = ex?.created_at ? new Date(ex.created_at).toLocaleDateString() : '—';
+
+        return `
+            <tr style="border-bottom: 1px solid var(--border);">
+                <td style="padding: 0.75rem 0.5rem; font-weight: 500;"><code>${target}</code></td>
+                <td style="padding: 0.75rem 0.5rem;">${mac}</td>
+                <td style="padding: 0.75rem 0.5rem;">
+                    <span class="badge badge-scan-exclusion ${badgeClass}">${escapeHtml(modeLabel)}</span>
+                </td>
+                <td style="padding: 0.75rem 0.5rem; font-size: 0.9rem;">${notes}</td>
+                <td style="padding: 0.75rem 0.5rem; color: var(--text-muted); font-size: 0.85rem;">${escapeHtml(createdDate)}</td>
+                <td style="padding: 0.75rem 0.5rem; text-align: right;">
+                    <button type="button" class="btn btn-danger btn-sm js-delete-exclusion" data-exclusion-id="${id}">Delete</button>
+                </td>
+            </tr>
+        `;
+    }
+
     function renderLinkedChildRowHtml(child, parentIP) {
         const childStr = String(child || '');
         const ipMatch = childStr.match(/\(([^()]+)\)\s*$/);
@@ -286,6 +324,7 @@
         escapeHtml,
         sanitizeHttpUrl,
         renderTokenRowHtml,
+        renderScanExclusionRowHtml,
         renderLinkedChildRowHtml,
         renderParentDeviceOptionHtml,
         renderLiveProgressCardHtml,

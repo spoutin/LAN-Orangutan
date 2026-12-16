@@ -298,6 +298,7 @@ orangutan export out.csv</code></pre>
                                        data-switch-poe-watts="{{if .SwitchPoEWatts}}{{.SwitchPoEWatts}}{{end}}"
                                        data-switch-updated-at="{{if not .SwitchUpdatedAt.IsZero}}{{.SwitchUpdatedAt.Format "2006-01-02T15:04:05Z07:00"}}{{end}}"
                                        data-ansible-managed="{{if .AnsibleManaged}}true{{else}}false{{end}}"
+                                       data-scan-mode="{{.ScanMode}}"
                                        data-traffic-source="{{.TrafficSource}}"
                                        data-rx-rate-bps="{{.RxRateBps}}"
                                        data-tx-rate-bps="{{.TxRateBps}}"
@@ -408,6 +409,13 @@ orangutan export out.csv</code></pre>
                                        <td colspan="7" class="col-subrow">
                                            <div class="device-connection-strip">
                                               <div class="connection-strip-left">
+                                                  {{if eq .ScanMode "skip_deep"}}
+                                                  <span class="badge badge-scan-exclusion badge-scan-skip-deep" data-tip="Excluded from deep scan sweeps">No Deep Scan</span>
+                                                  {{else if eq .ScanMode "skip_all"}}
+                                                  <span class="badge badge-scan-exclusion badge-scan-excluded" data-tip="Excluded from all scan sweeps">Excluded</span>
+                                                  {{else if eq .ScanMode "skip_quick"}}
+                                                  <span class="badge badge-scan-exclusion badge-scan-skip-quick" data-tip="Excluded from quick scan sweeps">No Quick Scan</span>
+                                                  {{end}}
                                                   {{if hasSSH .Device}}
                                                   <span class="ssh-indicator" data-tip="SSH available{{if ne (sshPort .Device) 22}} on port {{sshPort .Device}}{{end}}" aria-label="SSH available{{if ne (sshPort .Device) 22}} on port {{sshPort .Device}}{{end}}" style="display: inline-flex; align-items: center; gap: 3px; font-size: 0.75rem; padding: 2px 6px; border-radius: 4px; background: rgba(59, 130, 246, 0.12); color: #3b82f6; border: 1px solid rgba(59, 130, 246, 0.25);">
                                                       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 4 4-4 4"/><path d="M12 16h7"/></svg>
@@ -431,7 +439,7 @@ orangutan export out.csv</code></pre>
                                                       <span>{{.SwitchName}} &middot; {{.SwitchPort}}{{if .SwitchVLAN}} (VLAN {{.SwitchVLAN}}){{end}}{{if .SwitchLinkSpeed}} &middot; {{formatSpeed .SwitchLinkSpeed}}{{end}}</span>
                                                   </span>
                                                   {{end}}
-                                                  {{if and (not .SSID) (not .SwitchPort) (not (hasSSH .Device)) (not .AnsibleManaged)}}
+                                                  {{if and (not .SSID) (not .SwitchPort) (not (hasSSH .Device)) (not .AnsibleManaged) (not .ScanMode)}}
                                                   <span class="connection-none" style="color: var(--text-muted); font-size: 0.75rem;">—</span>
                                                   {{end}}
                                               </div>
@@ -689,9 +697,13 @@ orangutan export out.csv</code></pre>
 									<li>
 										<span class="spec-label">Last deep scan:</span>
 										<span class="spec-val" id="sb-last-deep-scan">Never</span>
-										<button type="button" class="btn-scan-action" id="sb-deep-rescan-btn" onclick="rescanSidebarDeviceDeepServices()" title="Rescan services" aria-label="Rescan services">
+										<button type="button" class="btn-scan-action" id="sb-deep-rescan-btn" onclick="rescanSidebarDeviceDeepServices()" title="Rescan services (overrides deep scan exclusion)" aria-label="Rescan services (overrides deep scan exclusion)">
 											<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
 										</button>
+									</li>
+									<li>
+										<span class="spec-label">Scan Policy:</span>
+										<span class="spec-val" id="sb-scan-mode">Normal</span>
 									</li>
 									<li>
 										<span class="spec-label">SSH:</span>
@@ -768,6 +780,15 @@ orangutan export out.csv</code></pre>
                                         <div class="form-group">
                                             <label for="sb-edit-custom-os">Custom OS (Override)</label>
                                             <input type="text" id="sb-edit-custom-os" name="custom_os" class="input" placeholder="e.g., Ubuntu 22.04">
+                                        </div>
+                                        <div class="form-group">
+                                            <label for="sb-edit-scan-mode">Scan Policy</label>
+                                            <select id="sb-edit-scan-mode" name="scan_mode" class="select">
+                                                <option value="">Normal (All Scans Enabled)</option>
+                                                <option value="skip_deep">Skip Deep Scan</option>
+                                                <option value="skip_quick">Skip Quick Scan</option>
+                                                <option value="skip_all">Exclude from All Scans</option>
+                                            </select>
                                         </div>
                                         <div class="form-group">
                                             <label for="sb-edit-notes">Device Notes</label>
@@ -901,6 +922,15 @@ orangutan export out.csv</code></pre>
                         <div class="form-group">
                             <label>Custom OS (Override)</label>
                             <input type="text" id="edit-custom-os" name="custom_os" class="input" placeholder="e.g., Ubuntu 22.04">
+                        </div>
+                        <div class="form-group">
+                            <label>Scan Policy</label>
+                            <select id="edit-scan-mode" name="scan_mode" class="select">
+                                <option value="">Normal (All Scans Enabled)</option>
+                                <option value="skip_deep">Skip Deep Scan</option>
+                                <option value="skip_quick">Skip Quick Scan</option>
+                                <option value="skip_all">Exclude from All Scans</option>
+                            </select>
                         </div>
                         <div class="form-group">
                             <label>Device Notes</label>

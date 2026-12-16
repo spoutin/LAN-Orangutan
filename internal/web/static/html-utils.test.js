@@ -5,6 +5,7 @@ const {
     escapeHtml,
     sanitizeHttpUrl,
     renderTokenRowHtml,
+    renderScanExclusionRowHtml,
     renderLinkedChildRowHtml,
     renderParentDeviceOptionHtml,
     renderLiveProgressCardHtml,
@@ -50,6 +51,26 @@ test('renderTokenRowHtml escapes token name/prefix and avoids inline onclick', (
     assert.match(html, /data-token-id="42"/);
     assert.match(html, /data-token-name="prod&#39;s &quot;key&quot; &lt;img src=x onerror=alert\(1\)&gt;"/);
     assert.match(html, /lo_&lt;script&gt;/);
+});
+
+test('renderScanExclusionRowHtml escapes fields and avoids inline onclick', () => {
+    const html = renderScanExclusionRowHtml({
+        id: 7,
+        target: `192.168.1.50<script>`,
+        mac: `aa:bb:cc:dd:ee:50"'>`,
+        scan_mode: 'skip_deep',
+        notes: `Test PLC <img src=x onerror=alert(1)>`,
+        created_at: '2026-12-15T12:00:00Z',
+    });
+
+    assert.doesNotMatch(html, /onclick=/i);
+    assert.doesNotMatch(html, /<script|<img/i);
+    assert.match(html, /data-exclusion-id="7"/);
+    assert.match(html, /192\.168\.1\.50&lt;script&gt;/);
+    assert.match(html, /aa:bb:cc:dd:ee:50&quot;&#39;&gt;/);
+    assert.match(html, /badge-scan-skip-deep/);
+    assert.match(html, /Skip Deep Scan/);
+    assert.match(html, /Test PLC &lt;img src=x onerror=alert\(1\)&gt;/);
 });
 
 test('renderLinkedChildRowHtml escapes child label and avoids inline onclick', () => {

@@ -201,6 +201,9 @@ func (s *Storage) MergeDevicesWithMoves(discovered []types.Device) ([]types.Devi
 			if err != nil {
 				return nil, nil, nil, err
 			}
+			if existing.IP != "" && existing.MAC != "" {
+				_ = s.linkPendingExclusionsTx(tx, existing)
+			}
 		} else {
 			dev := d
 			dev.NetworkName = s.resolveNetworkNameLocked(d.IP)
@@ -321,6 +324,9 @@ func (s *Storage) MergeSupplemental(discovered []types.Device) error {
 				string(historyJSON), isOnlineVal, lastPresenceChange, existing.IP)
 			if err != nil {
 				return err
+			}
+			if existing.IP != "" && existing.MAC != "" {
+				_ = s.linkPendingExclusionsTx(tx, existing)
 			}
 		} else {
 			dev := d
@@ -470,9 +476,9 @@ func (s *Storage) ProcessMissingDevices(scannedNetworks []string, activeIPs []st
 	}
 
 	rows, err := tx.Query(`
-		SELECT ip, mac, hostname, last_seen, missed_sweeps, last_presence_change
-		FROM devices
-		WHERE is_online = 1
+		SELECT d.ip, d.mac, d.hostname, d.last_seen, d.missed_sweeps, d.last_presence_change, COALESCE(d.scan_mode, '')
+		FROM devices d
+		WHERE d.is_online = 1
 	`)
 	if err != nil {
 		return 0, err
@@ -491,7 +497,11 @@ func (s *Storage) ProcessMissingDevices(scannedNetworks []string, activeIPs []st
 	var candidates []missingDevice
 	for rows.Next() {
 		var md missingDevice
-		if err := rows.Scan(&md.ip, &md.mac, &md.hostname, &md.lastSeen, &md.missedSweeps, &md.lastPresenceChange); err == nil {
+		var scanMode string
+		if err := rows.Scan(&md.ip, &md.mac, &md.hostname, &md.lastSeen, &md.missedSweeps, &md.lastPresenceChange, &scanMode); err == nil {
+			if scanMode == types.ScanModeSkipQuick || scanMode == types.ScanModeSkipAll {
+				continue
+			}
 			if !activeMap[md.ip] {
 				ip := net.ParseIP(md.ip)
 				if ip != nil {
@@ -563,7 +573,7 @@ func (s *Storage) ProcessMissingDevices(scannedNetworks []string, activeIPs []st
 	}
 
 	// Also check secondary attachments across all devices for any IP belonging to the scanned networks
-	attRows, err := tx.Query(`SELECT ip, mac, hostname, COALESCE(address_history, '[]'), COALESCE(ips, '[]') FROM devices WHERE instr(ips, '[') > 0`)
+	attRows, err := tx.Query(`SELECT ip, mac, hostname, COALESCE(address_history, '[]'), COALESCE(ips, '[]'), COALESCE(scan_mode, '') FROM devices WHERE instr(ips, '[') > 0`)
 	if err != nil {
 		return 0, err
 	}
@@ -580,8 +590,8 @@ func (s *Storage) ProcessMissingDevices(scannedNetworks []string, activeIPs []st
 	var updates []devAttachmentUpdate
 
 	for attRows.Next() {
-		var pIP, mac, hostname, ahJSON, ipsJSON string
-		if sErr := attRows.Scan(&pIP, &mac, &hostname, &ahJSON, &ipsJSON); sErr != nil {
+		var pIP, mac, hostname, ahJSON, ipsJSON, devScanMode string
+		if sErr := attRows.Scan(&pIP, &mac, &hostname, &ahJSON, &ipsJSON, &devScanMode); sErr != nil {
 			attRows.Close()
 			return 0, sErr
 		}
@@ -625,6 +635,22 @@ func (s *Storage) ProcessMissingDevices(scannedNetworks []string, activeIPs []st
 				surviving = append(surviving, att)
 				changed = true
 			} else {
+				// Check if the device or attachment has skip_quick or skip_all
+				if devScanMode == types.ScanModeSkipQuick || devScanMode == types.ScanModeSkipAll {
+					surviving = append(surviving, att)
+					continue
+				}
+				var attScanMode string
+				_ = tx.QueryRow(`
+					SELECT scan_mode FROM scan_exclusions
+					WHERE target_type = 'ip' AND target = ? AND scan_mode IN ('skip_quick', 'skip_all')
+					LIMIT 1
+				`, att.IP).Scan(&attScanMode)
+				if attScanMode != "" {
+					surviving = append(surviving, att)
+					continue
+				}
+
 				// Missed this sweep
 				att.MissedSweeps++
 				if att.MissedSweeps >= 2 {

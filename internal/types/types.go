@@ -129,6 +129,7 @@ type Device struct {
 	Label           string        `json:"label"`
 	Notes           string        `json:"notes"`
 	Group           string        `json:"group"`
+	ScanMode        string        `json:"scan_mode,omitempty"`
 	CustomHostname  string        `json:"custom_hostname,omitempty"`
 	CustomWebURL    string        `json:"custom_web_url,omitempty"`
 	CustomType      string        `json:"custom_type,omitempty"`
@@ -217,6 +218,25 @@ type Device struct {
 	WanTxRateBps int64 `json:"wan_tx_rate_bps,omitempty"`
 	WanRxBytes   int64 `json:"wan_rx_bytes,omitempty"`
 	WanTxBytes   int64 `json:"wan_tx_bytes,omitempty"`
+}
+
+const (
+	ScanModeNormal    = ""
+	ScanModeSkipDeep  = "skip_deep"
+	ScanModeSkipQuick = "skip_quick"
+	ScanModeSkipAll   = "skip_all"
+)
+
+// ScanExclusion represents a configured scan exclusion rule.
+type ScanExclusion struct {
+	ID         int       `json:"id"`
+	Target     string    `json:"target"`
+	TargetType string    `json:"target_type"`
+	MAC        string    `json:"mac,omitempty"`
+	ScanMode   string    `json:"scan_mode"`
+	Notes      string    `json:"notes"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 const (

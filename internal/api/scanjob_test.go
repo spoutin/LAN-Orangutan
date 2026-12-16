@@ -591,7 +591,7 @@ func TestDeepScan_TracksFailedAndWarningStatus(t *testing.T) {
 		t.Fatalf("GET /api/scans/history/{id} returned status %d: %s", detailW.Code, detailW.Body.String())
 	}
 	var detailResp struct {
-		Success bool                    `json:"success"`
+		Success bool                     `json:"success"`
 		Data    *types.ScanHistoryRecord `json:"data"`
 	}
 	if err := json.NewDecoder(detailW.Body).Decode(&detailResp); err != nil {
@@ -2561,5 +2561,130 @@ func TestScanJob_OpenWrtAndOPNsensePollingInRun(t *testing.T) {
 		if store.GetDevice(ip) == nil {
 			t.Errorf("expected router-discovered device %s in storage", ip)
 		}
+	}
+}
+
+func TestStage2DeepScan_SkipsExcludedDevices(t *testing.T) {
+	store := newScanJobTestStore(t)
+	defer store.Close()
+
+	// Seed 3 online devices
+	dev1 := types.Device{IP: "10.20.0.10", MAC: "00:aa:00:00:00:01", Hostname: "normal-host", FirstSeen: time.Now(), LastSeen: time.Now()}
+	dev2 := types.Device{IP: "10.20.0.20", MAC: "00:aa:00:00:00:02", Hostname: "skip-deep-host", FirstSeen: time.Now(), LastSeen: time.Now()}
+	dev3 := types.Device{IP: "10.20.0.30", MAC: "00:aa:00:00:00:03", Hostname: "skip-all-host", FirstSeen: time.Now(), LastSeen: time.Now()}
+	if _, _, err := store.MergeDevices([]types.Device{dev1, dev2, dev3}); err != nil {
+		t.Fatalf("MergeDevices: %v", err)
+	}
+
+	// Add exclusions
+	if _, err := store.AddScanExclusion("10.20.0.20", "skip_deep", "Skip deep"); err != nil {
+		t.Fatalf("AddScanExclusion skip_deep: %v", err)
+	}
+	if _, err := store.AddScanExclusion("10.20.0.30", "skip_all", "Skip all"); err != nil {
+		t.Fatalf("AddScanExclusion skip_all: %v", err)
+	}
+
+	cfg := config.Default()
+	cfg.Scanning.Networks = []string{"10.20.0.0/24"}
+	h := newTestHandler(t, store, cfg)
+	defer h.Close()
+
+	var scannedHostsMu sync.Mutex
+	var scannedHosts []string
+	runner := &testControlledRemoteRunner{
+		fn: func(ctx context.Context, target string, args []string) ([]byte, error) {
+			scannedHostsMu.Lock()
+			scannedHosts = append(scannedHosts, target)
+			scannedHostsMu.Unlock()
+			return []byte(`<nmaprun></nmaprun>`), nil
+		},
+	}
+	h.scanner.SetRemoteRunner(runner)
+
+	// Run Stage 2 deep scan
+	h.jobMu.Lock()
+	job := h.startScanJobWithDeadline([]string{"10.20.0.0/24"}, false, scanModeDeep, time.Time{}, nil, nil)
+	h.job = job
+	h.jobMu.Unlock()
+
+	select {
+	case <-job.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for deep scan")
+	}
+
+	scannedHostsMu.Lock()
+	defer scannedHostsMu.Unlock()
+
+	// Only 10.20.0.10 should have been scanned!
+	for _, host := range scannedHosts {
+		if host == "10.20.0.20" || host == "10.20.0.30" {
+			t.Errorf("host %s should NOT have been deep scanned, got: %v", host, scannedHosts)
+		}
+	}
+	foundNormal := false
+	for _, host := range scannedHosts {
+		if host == "10.20.0.10" {
+			foundNormal = true
+		}
+	}
+	if !foundNormal {
+		t.Errorf("expected 10.20.0.10 to be deep scanned, got: %v", scannedHosts)
+	}
+}
+
+func TestStage2DeepScan_OnDemandOverrideScansExcludedDevice(t *testing.T) {
+	store := newScanJobTestStore(t)
+	defer store.Close()
+
+	dev := types.Device{IP: "10.20.0.50", MAC: "00:aa:00:00:00:50", Hostname: "excluded-printer", FirstSeen: time.Now(), LastSeen: time.Now()}
+	if _, _, err := store.MergeDevices([]types.Device{dev}); err != nil {
+		t.Fatalf("MergeDevices: %v", err)
+	}
+	if _, err := store.AddScanExclusion("10.20.0.50", "skip_deep", "Excluded from auto scans"); err != nil {
+		t.Fatalf("AddScanExclusion: %v", err)
+	}
+
+	cfg := config.Default()
+	cfg.Scanning.Networks = []string{"10.20.0.0/24"}
+	h := newTestHandler(t, store, cfg)
+	defer h.Close()
+
+	var scannedHostsMu sync.Mutex
+	var scannedHosts []string
+	runner := &testControlledRemoteRunner{
+		fn: func(ctx context.Context, target string, args []string) ([]byte, error) {
+			scannedHostsMu.Lock()
+			scannedHosts = append(scannedHosts, target)
+			scannedHostsMu.Unlock()
+			return []byte(`<nmaprun></nmaprun>`), nil
+		},
+	}
+	h.scanner.SetRemoteRunner(runner)
+
+	// Single-device deep scan with overrideExclusion = true
+	h.jobMu.Lock()
+	job := h.startScanJobWithDeadline([]string{"10.20.0.0/24"}, false, scanModeDeep, time.Time{}, nil, []types.Device{dev}, true)
+	h.job = job
+	h.jobMu.Unlock()
+
+	select {
+	case <-job.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for on-demand deep scan")
+	}
+
+	scannedHostsMu.Lock()
+	defer scannedHostsMu.Unlock()
+
+	found := false
+	for _, host := range scannedHosts {
+		if host == "10.20.0.50" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("expected 10.20.0.50 to be scanned on-demand with override, got: %v", scannedHosts)
 	}
 }

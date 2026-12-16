@@ -62,11 +62,12 @@ type scanJob struct {
 	// automatic marks a scan the background scanner started, as opposed to one
 	// the user clicked. Set once at creation. The UI uses it to stay quiet for
 	// automatic scans instead of popping the progress overlay on its own.
-	automatic    bool
-	mode         string
-	nightlyDeep  bool
-	deepNetworks []string
-	deepDevices  []types.Device
+	automatic         bool
+	mode              string
+	nightlyDeep       bool
+	overrideExclusion bool
+	deepNetworks      []string
+	deepDevices       []types.Device
 
 	// Stage 2 port scanning telemetry
 	portScanActive      bool
@@ -325,7 +326,7 @@ func (h *Handler) startScanJob(networks []string, automatic bool, mode string) *
 	return h.startScanJobWithDeadline(networks, automatic, mode, time.Time{}, nil, nil)
 }
 
-func (h *Handler) startScanJobWithDeadline(networks []string, automatic bool, mode string, deadline time.Time, deepNetworks []string, deepDevices []types.Device) *scanJob {
+func (h *Handler) startScanJobWithDeadline(networks []string, automatic bool, mode string, deadline time.Time, deepNetworks []string, deepDevices []types.Device, overrideExclusions ...bool) *scanJob {
 	// Descend from h.scanCtx (the server's shutdown context) rather than
 	// context.Background(), so cancelling it at shutdown cancels a running scan.
 	ctx, cancel := context.WithCancel(h.scanCtx)
@@ -339,19 +340,25 @@ func (h *Handler) startScanJobWithDeadline(networks []string, automatic bool, mo
 		}
 	}
 
+	override := false
+	if len(overrideExclusions) > 0 && overrideExclusions[0] {
+		override = true
+	}
+
 	job := &scanJob{
-		id:           fmt.Sprintf("scan-%d", time.Now().UnixNano()),
-		networks:     networks,
-		cancel:       cancel,
-		done:         make(chan struct{}),
-		status:       "running",
-		startedAt:    h.now(),
-		results:      make([]networkScanSummary, 0, len(networks)),
-		automatic:    automatic,
-		mode:         mode,
-		nightlyDeep:  !deadline.IsZero(),
-		deepNetworks: append([]string(nil), deepNetworks...),
-		deepDevices:  append([]types.Device(nil), deepDevices...),
+		id:                fmt.Sprintf("scan-%d", time.Now().UnixNano()),
+		networks:          networks,
+		cancel:            cancel,
+		done:              make(chan struct{}),
+		status:            "running",
+		startedAt:         h.now(),
+		results:           make([]networkScanSummary, 0, len(networks)),
+		automatic:         automatic,
+		mode:              mode,
+		nightlyDeep:       !deadline.IsZero(),
+		overrideExclusion: override,
+		deepNetworks:      append([]string(nil), deepNetworks...),
+		deepDevices:       append([]types.Device(nil), deepDevices...),
 	}
 	for _, network := range networks {
 		estimate := h.store.GetLastDuration(network)
@@ -823,6 +830,19 @@ func (j *scanJob) run(ctx context.Context, h *Handler) {
 	}
 }
 
+func (j *scanJob) isExcludedFromDeepScan(h *Handler, device types.Device) bool {
+	if j.overrideExclusion {
+		return false
+	}
+	scanMode := device.ScanMode
+	if scanMode == "" && h != nil && h.store != nil {
+		if mode, ok := h.store.ResolveActiveExclusion(device.IP, device.MAC); ok {
+			scanMode = mode
+		}
+	}
+	return scanMode == types.ScanModeSkipDeep || scanMode == types.ScanModeSkipAll
+}
+
 // runNewDeviceDeepScan immediately profiles only records created by this Stage
 // 1 job. Known devices are left for manual or monthly deep scans.
 func (j *scanJob) runNewDeviceDeepScan(ctx context.Context, h *Handler) {
@@ -837,6 +857,14 @@ func (j *scanJob) runNewDeviceDeepScan(ctx context.Context, h *Handler) {
 	for _, ip := range newIPs {
 		device := h.store.GetDevice(ip)
 		if device == nil || !device.IsOnline(time.Duration(h.cfg.Scanning.ScanInterval)*time.Second) {
+			continue
+		}
+		if j.isExcludedFromDeepScan(h, *device) {
+			name := device.Hostname
+			if name == "" {
+				name = "-"
+			}
+			log.Printf("[scan] skipping deep scan for %s (%s) due to scan exclusion preference", device.IP, name)
 			continue
 		}
 		for _, network := range networks {
@@ -1056,6 +1084,14 @@ func (j *scanJob) runNightlyDeepScan(ctx context.Context, h *Handler) {
 			isEligiblePresence := !device.LastSeen.IsZero() && time.Since(device.LastSeen) <= 24*time.Hour
 			isEligibleAge := device.LastDeepScanAt.IsZero() || time.Since(device.LastDeepScanAt) >= 30*24*time.Hour
 			if ip != nil && network.Contains(ip) && isEligiblePresence && isEligibleAge {
+				if j.isExcludedFromDeepScan(h, *device) {
+					name := device.Hostname
+					if name == "" {
+						name = "-"
+					}
+					log.Printf("[scan] skipping deep scan for %s (%s) due to scan exclusion preference", device.IP, name)
+					continue
+				}
 				targetsByNetwork[cidr] = append(targetsByNetwork[cidr], *device)
 			}
 		}
@@ -1103,6 +1139,14 @@ func (j *scanJob) runDeepScan(ctx context.Context, h *Handler) {
 	if len(j.deepDevices) > 0 {
 		targets := make(map[string][]types.Device)
 		for _, device := range j.deepDevices {
+			if j.isExcludedFromDeepScan(h, device) {
+				name := device.Hostname
+				if name == "" {
+					name = "-"
+				}
+				log.Printf("[scan] skipping deep scan for %s (%s) due to scan exclusion preference", device.IP, name)
+				continue
+			}
 			cidr := findSubnetForIP(device.IP, networks)
 			if cidr != "" {
 				targets[cidr] = append(targets[cidr], device)
@@ -1127,6 +1171,14 @@ func (j *scanJob) runDeepScan(ctx context.Context, h *Handler) {
 		for _, device := range devices {
 			ip := net.ParseIP(device.IP)
 			if ip != nil && network.Contains(ip) && device.IsOnline(interval) {
+				if j.isExcludedFromDeepScan(h, *device) {
+					name := device.Hostname
+					if name == "" {
+						name = "-"
+					}
+					log.Printf("[scan] skipping deep scan for %s (%s) due to scan exclusion preference", device.IP, name)
+					continue
+				}
 				targets = append(targets, *device)
 			}
 		}
@@ -1437,6 +1489,27 @@ func (j *scanJob) scanPortHost(ctx context.Context, h *Handler, network string, 
 }
 
 func (j *scanJob) scanPortHostWithTiming(ctx context.Context, h *Handler, network string, device types.Device, conservative bool) ([]int, error) {
+	if j.isExcludedFromDeepScan(h, device) {
+		name := device.Hostname
+		if name == "" {
+			name = "-"
+		}
+		log.Printf("[scan] skipping deep scan for %s (%s) due to scan exclusion preference", device.IP, name)
+		j.mu.Lock()
+		j.portScanComplete++
+		for i := range j.deepNetworkProgress {
+			if j.deepNetworkProgress[i].Network == network {
+				j.deepNetworkProgress[i].Complete++
+				if j.deepNetworkProgress[i].Complete >= j.deepNetworkProgress[i].Total && len(j.deepDevices) != 1 {
+					h.store.AddCompletedNetwork(network)
+				}
+				break
+			}
+		}
+		j.mu.Unlock()
+		return nil, nil
+	}
+
 	j.mu.Lock()
 	for i := range j.deepNetworkProgress {
 		if j.deepNetworkProgress[i].Network == network {

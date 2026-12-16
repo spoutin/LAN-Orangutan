@@ -219,6 +219,57 @@ orangutan export out.csv</code></pre>
         {{end}}
 
         <section class="section">
+            <h2 class="section-title">Scan Exclusions</h2>
+            <div class="card">
+                <p style="margin-bottom: 1.5rem; color: var(--text-muted); font-size: 0.9rem;">
+                    Configure IPv4 or MAC addresses to skip during routine network sweeps and deep scans.
+                </p>
+
+                <form id="scan-exclusion-form" style="margin-bottom: 1.5rem; display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-end;">
+                    <div class="form-group" style="flex: 1; min-width: 180px; margin-bottom: 0;">
+                        <label for="new-exclusion-target" style="display: block; font-weight: 600; margin-bottom: 0.25rem; font-size: 0.85rem;">Target (IP/MAC)</label>
+                        <input type="text" id="new-exclusion-target" class="input" placeholder="e.g. 192.168.1.50 or aa:bb:cc:dd:ee:ff" required style="width: 100%; box-sizing: border-box;">
+                    </div>
+                    <div class="form-group" style="flex: 1; min-width: 160px; margin-bottom: 0;">
+                        <label for="new-exclusion-mode" style="display: block; font-weight: 600; margin-bottom: 0.25rem; font-size: 0.85rem;">Exclusion Scope</label>
+                        <select id="new-exclusion-mode" class="select" style="width: 100%; box-sizing: border-box;">
+                            <option value="skip_deep">Skip Deep Scan</option>
+                            <option value="skip_quick">Skip Quick Scan</option>
+                            <option value="skip_all">Exclude from All Scans</option>
+                        </select>
+                    </div>
+                    <div class="form-group" style="flex: 2; min-width: 200px; margin-bottom: 0;">
+                        <label for="new-exclusion-notes" style="display: block; font-weight: 600; margin-bottom: 0.25rem; font-size: 0.85rem;">Notes</label>
+                        <input type="text" id="new-exclusion-notes" class="input" placeholder="e.g. Sensitive PLC, medical device" style="width: 100%; box-sizing: border-box;">
+                    </div>
+                    <div>
+                        <button type="submit" id="add-exclusion-btn" class="btn btn-primary" style="white-space: nowrap;">+ Add Exclusion</button>
+                    </div>
+                </form>
+
+                <div style="overflow-x: auto;">
+                    <table class="table exclusions-table" id="scan-exclusions-table" style="width: 100%; border-collapse: collapse;">
+                        <thead>
+                            <tr>
+                                <th style="text-align: left; padding: 0.5rem;">Target (IP/MAC)</th>
+                                <th style="text-align: left; padding: 0.5rem;">Resolved Device / MAC</th>
+                                <th style="text-align: left; padding: 0.5rem;">Exclusion Scope</th>
+                                <th style="text-align: left; padding: 0.5rem;">Notes</th>
+                                <th style="text-align: left; padding: 0.5rem;">Created</th>
+                                <th style="text-align: right; padding: 0.5rem;">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody id="scan-exclusions-table-body">
+                            <tr>
+                                <td colspan="6" style="text-align: center; padding: 1rem; color: var(--text-muted);">Loading exclusions...</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <section class="section">
             <h2 class="section-title">API Tokens</h2>
             <div class="card">
                 <p style="margin-bottom: 1rem; color: var(--text-muted); font-size: 0.9rem;">
