@@ -1916,6 +1916,7 @@ func TestSettingsTemplateScanExclusions(t *testing.T) {
 		`id="scan-exclusions-table"`,
 		`id="scan-exclusions-table-body"`,
 		`id="new-exclusion-target"`,
+		`id="scan-exclusion-suggestions"`,
 		`id="new-exclusion-mode"`,
 		`id="new-exclusion-notes"`,
 		"+ Add Exclusion",

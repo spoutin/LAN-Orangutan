@@ -851,5 +851,80 @@ test('saveSidebarDevice restores connection-none placeholder when last badge is 
     assert.match(insertedHtml[0].html, />—</);
 });
 
+test('scan exclusion target autocomplete search and autofill', async () => {
+    const suggestionsBox = {
+        innerHTML: '',
+        style: { display: 'none' },
+        querySelectorAll: () => [],
+        children: [],
+        addEventListener: () => {},
+    };
+    const targetInput = {
+        value: '',
+        focus: () => {},
+        addEventListener: (event, handler) => { targetInput['on' + event] = handler; }
+    };
+    const notesInput = { value: '' };
+
+    const ctx = loadAppContext({
+        'scan-exclusion-suggestions': suggestionsBox,
+        'new-exclusion-target': targetInput,
+        'new-exclusion-notes': notesInput,
+    });
+
+    const mockDevices = [
+        {
+            ip: '192.168.1.50',
+            mac: 'aa:bb:cc:dd:ee:50',
+            hostname: 'livingroom-tv',
+            label: 'Living Room TV',
+            network_name: 'Home IoT'
+        },
+        {
+            ip: '192.168.1.200',
+            mac: '11:22:33:44:55:66',
+            hostname: 'printer-laser',
+            label: 'Office Laser Printer',
+            network_name: 'Office LAN'
+        }
+    ];
+
+    ctx.sandbox.fetch = async (url) => {
+        if (url === '/api/devices') {
+            return {
+                ok: true,
+                json: async () => ({ success: true, data: mockDevices })
+            };
+        }
+        return { ok: true, json: async () => ({ success: true, data: [] }) };
+    };
+
+    assert.ok(typeof ctx.sandbox.initScanExclusionAutocomplete === 'function', 'expected initScanExclusionAutocomplete function');
+    await ctx.sandbox.initScanExclusionAutocomplete();
+
+    // 1. Searching for "printer" matches mock device
+    targetInput.value = 'printer';
+    await ctx.sandbox.handleScanExclusionAutocompleteInput();
+
+    assert.equal(suggestionsBox.style.display, 'block');
+    assert.match(suggestionsBox.innerHTML, /Office Laser Printer/);
+    assert.match(suggestionsBox.innerHTML, /11:22:33:44:55:66/);
+    assert.match(suggestionsBox.innerHTML, /192\.168\.1\.200/);
+    assert.match(suggestionsBox.innerHTML, /Office LAN/);
+
+    // 2. Selecting device autofills MAC into target and label/hostname into notes
+    ctx.sandbox.selectScanExclusionDevice(mockDevices[1]);
+
+    assert.equal(targetInput.value, '11:22:33:44:55:66');
+    assert.equal(notesInput.value, 'Office Laser Printer');
+    assert.equal(suggestionsBox.style.display, 'none');
+
+    // 3. Empty query hides suggestions
+    targetInput.value = '';
+    await ctx.sandbox.handleScanExclusionAutocompleteInput();
+    assert.equal(suggestionsBox.style.display, 'none');
+});
+
+
 
 

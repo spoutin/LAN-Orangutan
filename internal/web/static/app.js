@@ -4796,6 +4796,197 @@ async function deleteScanExclusion(id) {
     }
 }
 
+let cachedExclusionDevices = null;
+let activeAutocompleteIndex = -1;
+let currentAutocompleteMatches = [];
+
+async function fetchExclusionDevices() {
+    if (cachedExclusionDevices && Array.isArray(cachedExclusionDevices)) {
+        return cachedExclusionDevices;
+    }
+    try {
+        const res = await fetch('/api/devices');
+        const data = await res.json();
+        if (data && data.success && Array.isArray(data.data)) {
+            cachedExclusionDevices = data.data;
+        } else if (Array.isArray(data)) {
+            cachedExclusionDevices = data;
+        } else {
+            cachedExclusionDevices = [];
+        }
+    } catch {
+        cachedExclusionDevices = [];
+    }
+    return cachedExclusionDevices;
+}
+
+function selectScanExclusionDevice(device) {
+    if (!device) return;
+    const targetInput = document.getElementById('new-exclusion-target');
+    const notesInput = document.getElementById('new-exclusion-notes');
+    const suggestionsBox = document.getElementById('scan-exclusion-suggestions');
+
+    if (targetInput) {
+        targetInput.value = device.mac || device.ip || '';
+    }
+    if (notesInput && (!notesInput.value || notesInput.value.trim() === '')) {
+        const note = device.label || device.custom_hostname || device.hostname || '';
+        if (note) {
+            notesInput.value = note;
+        }
+    }
+    if (suggestionsBox) {
+        suggestionsBox.style.display = 'none';
+        suggestionsBox.innerHTML = '';
+    }
+    currentAutocompleteMatches = [];
+    activeAutocompleteIndex = -1;
+}
+
+async function handleScanExclusionAutocompleteInput() {
+    const targetInput = document.getElementById('new-exclusion-target');
+    const suggestionsBox = document.getElementById('scan-exclusion-suggestions');
+    if (!targetInput || !suggestionsBox) return;
+
+    const query = (targetInput.value || '').trim().toLowerCase();
+    if (!query) {
+        suggestionsBox.style.display = 'none';
+        suggestionsBox.innerHTML = '';
+        currentAutocompleteMatches = [];
+        activeAutocompleteIndex = -1;
+        return;
+    }
+
+    const devices = await fetchExclusionDevices();
+    const matches = devices.filter(d => {
+        const host = (d.hostname || '').toLowerCase();
+        const customHost = (d.custom_hostname || '').toLowerCase();
+        const label = (d.label || '').toLowerCase();
+        const ip = (d.ip || '').toLowerCase();
+        const mac = (d.mac || '').toLowerCase();
+        const net = (d.network_name || '').toLowerCase();
+        return host.includes(query) ||
+               customHost.includes(query) ||
+               label.includes(query) ||
+               ip.includes(query) ||
+               mac.includes(query) ||
+               net.includes(query);
+    }).slice(0, 8);
+
+    currentAutocompleteMatches = matches;
+    activeAutocompleteIndex = -1;
+
+    const esc = (typeof escapeHtml === 'function')
+        ? escapeHtml
+        : (typeof window !== 'undefined' && typeof window.escapeHtml === 'function')
+            ? window.escapeHtml
+            : (s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;'));
+
+    if (matches.length === 0) {
+        suggestionsBox.innerHTML = '<div class="autocomplete-empty">No matching devices found</div>';
+        suggestionsBox.style.display = 'block';
+        return;
+    }
+
+    let html = '';
+    matches.forEach((d, idx) => {
+        const name = d.label || d.custom_hostname || d.hostname || d.ip || 'Unknown Device';
+        const netBadge = d.network_name ? `<span class="autocomplete-badge">${esc(d.network_name)}</span>` : '';
+        html += `
+            <div class="autocomplete-item" data-index="${idx}" role="option">
+                <div class="autocomplete-item-header">
+                    <span class="autocomplete-item-name">${esc(name)}</span>
+                    ${netBadge}
+                </div>
+                <div class="autocomplete-item-details">
+                    <span>${esc(d.ip || '—')}</span>
+                    <span>•</span>
+                    <span>${esc(d.mac || '—')}</span>
+                </div>
+            </div>
+        `;
+    });
+
+    suggestionsBox.innerHTML = html;
+    suggestionsBox.style.display = 'block';
+}
+
+function updateAutocompleteActiveItem(items) {
+    if (!items || !items.forEach) return;
+    items.forEach((item, idx) => {
+        if (idx === activeAutocompleteIndex) {
+            item.classList?.add('active');
+            item.scrollIntoView?.({ block: 'nearest' });
+        } else {
+            item.classList?.remove('active');
+        }
+    });
+}
+
+function initScanExclusionAutocomplete() {
+    const targetInput = document.getElementById('new-exclusion-target');
+    const suggestionsBox = document.getElementById('scan-exclusion-suggestions');
+    if (!targetInput || !suggestionsBox) return;
+
+    if (targetInput.hasAttribute && targetInput.hasAttribute('data-autocomplete-bound')) return;
+    targetInput.setAttribute?.('data-autocomplete-bound', 'true');
+
+    fetchExclusionDevices().catch(() => {});
+
+    targetInput.addEventListener('input', () => {
+        handleScanExclusionAutocompleteInput();
+    });
+
+    targetInput.addEventListener('focus', () => {
+        if ((targetInput.value || '').trim()) {
+            handleScanExclusionAutocompleteInput();
+        }
+    });
+
+    targetInput.addEventListener('keydown', (e) => {
+        if (suggestionsBox.style.display === 'none' || currentAutocompleteMatches.length === 0) {
+            return;
+        }
+
+        const items = suggestionsBox.querySelectorAll ? suggestionsBox.querySelectorAll('.autocomplete-item') : [];
+        if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            activeAutocompleteIndex = Math.min(activeAutocompleteIndex + 1, currentAutocompleteMatches.length - 1);
+            updateAutocompleteActiveItem(items);
+        } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            activeAutocompleteIndex = Math.max(activeAutocompleteIndex - 1, 0);
+            updateAutocompleteActiveItem(items);
+        } else if (e.key === 'Enter') {
+            if (activeAutocompleteIndex >= 0 && activeAutocompleteIndex < currentAutocompleteMatches.length) {
+                e.preventDefault();
+                e.stopPropagation();
+                selectScanExclusionDevice(currentAutocompleteMatches[activeAutocompleteIndex]);
+            }
+        } else if (e.key === 'Escape') {
+            e.preventDefault();
+            suggestionsBox.style.display = 'none';
+        }
+    });
+
+    suggestionsBox.addEventListener('click', (e) => {
+        const item = e.target.closest ? e.target.closest('.autocomplete-item') : null;
+        if (!item) return;
+        const idx = parseInt(item.dataset?.index ?? item.getAttribute?.('data-index'), 10);
+        if (!isNaN(idx) && currentAutocompleteMatches[idx]) {
+            selectScanExclusionDevice(currentAutocompleteMatches[idx]);
+        }
+    });
+
+    if (typeof document !== 'undefined') {
+        document.addEventListener('click', (e) => {
+            if (e.target !== targetInput && !suggestionsBox.contains?.(e.target)) {
+                suggestionsBox.style.display = 'none';
+            }
+        });
+    }
+}
+
 (function initScanExclusions() {
     function shouldLoad() {
         if (typeof window !== 'undefined' && window.location && typeof window.location.pathname === 'string') {
@@ -4826,6 +5017,8 @@ async function deleteScanExclusion(id) {
             form.addEventListener('submit', addScanExclusion);
         }
 
+        initScanExclusionAutocomplete();
+
         if (shouldLoad()) {
             loadScanExclusions();
         }
@@ -4844,5 +5037,8 @@ if (typeof window !== 'undefined') {
     window.loadScanExclusions = loadScanExclusions;
     window.addScanExclusion = addScanExclusion;
     window.deleteScanExclusion = deleteScanExclusion;
+    window.initScanExclusionAutocomplete = initScanExclusionAutocomplete;
+    window.handleScanExclusionAutocompleteInput = handleScanExclusionAutocompleteInput;
+    window.selectScanExclusionDevice = selectScanExclusionDevice;
 }
 
