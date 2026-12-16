@@ -669,3 +669,26 @@ test('selectDeviceRow toggles sidebar, Escape dismisses it, and reopenDeviceSide
     ctx.sandbox.closeDeviceSidebar({ clearHistory: true });
     assert.equal(reopenTab.classList.contains('hidden'), true);
 });
+
+test('scan exclusion presentation formats labels and badges correctly', () => {
+    const ctx = loadAppContext();
+    assert.equal(ctx.sandbox.formatScanModeLabel('skip_deep'), 'Skip Deep Scan');
+    assert.equal(ctx.sandbox.formatScanModeLabel('skip_quick'), 'Skip Quick Scan');
+    assert.equal(ctx.sandbox.formatScanModeLabel('skip_all'), 'Exclude from All Scans');
+    assert.equal(ctx.sandbox.formatScanModeLabel(''), 'Normal');
+
+    const deepBadge = ctx.sandbox.getScanExclusionBadgeHtml('skip_deep');
+    assert.match(deepBadge, /badge-scan-skip-deep/);
+    assert.match(deepBadge, /No Deep Scan/);
+
+    const quickBadge = ctx.sandbox.getScanExclusionBadgeHtml('skip_quick');
+    assert.match(quickBadge, /badge-scan-skip-quick/);
+    assert.match(quickBadge, /No Quick Scan/);
+
+    const allBadge = ctx.sandbox.getScanExclusionBadgeHtml('skip_all');
+    assert.match(allBadge, /badge-scan-excluded/);
+    assert.match(allBadge, /Excluded/);
+
+    assert.equal(ctx.sandbox.getScanExclusionBadgeHtml(''), '');
+});
+

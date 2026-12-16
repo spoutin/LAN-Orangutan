@@ -1808,3 +1808,94 @@ func TestTemplatesIncludeVersionedCSSAndSidebarStructure(t *testing.T) {
 		t.Errorf("setup.html missing versioned CSS link")
 	}
 }
+
+func TestIndexTemplateScanPolicyAndBadges(t *testing.T) {
+	h, _ := newTestHandler(t, "")
+
+	devNormal := types.Device{
+		IP:        "192.168.1.10",
+		MAC:       "aa:bb:cc:00:00:10",
+		Hostname:  "normal-box",
+		ScanMode:  types.ScanModeNormal,
+		FirstSeen: time.Now().Add(-time.Hour),
+		LastSeen:  time.Now(),
+	}
+	devSkipDeep := types.Device{
+		IP:        "192.168.1.11",
+		MAC:       "aa:bb:cc:00:00:11",
+		Hostname:  "skip-deep-box",
+		ScanMode:  types.ScanModeSkipDeep,
+		FirstSeen: time.Now().Add(-time.Hour),
+		LastSeen:  time.Now(),
+	}
+	devSkipAll := types.Device{
+		IP:        "192.168.1.12",
+		MAC:       "aa:bb:cc:00:00:12",
+		Hostname:  "skip-all-box",
+		ScanMode:  types.ScanModeSkipAll,
+		FirstSeen: time.Now().Add(-time.Hour),
+		LastSeen:  time.Now(),
+	}
+	devSkipQuick := types.Device{
+		IP:        "192.168.1.13",
+		MAC:       "aa:bb:cc:00:00:13",
+		Hostname:  "skip-quick-box",
+		ScanMode:  types.ScanModeSkipQuick,
+		FirstSeen: time.Now().Add(-time.Hour),
+		LastSeen:  time.Now(),
+	}
+
+	for _, d := range []*types.Device{&devNormal, &devSkipDeep, &devSkipAll, &devSkipQuick} {
+		if err := h.store.UpdateDevice(d); err != nil {
+			t.Fatalf("UpdateDevice: %v", err)
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	h.handleIndex(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HandleIndex status = %d, want 200", rec.Code)
+	}
+
+	body := rec.Body.String()
+
+	// 1. Controls in modal and sidebar
+	for _, expected := range []string{
+		`<select id="edit-scan-mode" name="scan_mode"`,
+		`<select id="sb-edit-scan-mode" name="scan_mode"`,
+		`id="sb-scan-mode"`,
+		`id="sb-deep-rescan-btn"`,
+		`overrides deep scan exclusion`,
+	} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("expected index page to contain %q", expected)
+		}
+	}
+
+	// 2. Data attributes on device rows
+	for _, expected := range []string{
+		`data-scan-mode="skip_deep"`,
+		`data-scan-mode="skip_all"`,
+		`data-scan-mode="skip_quick"`,
+	} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("expected index page to contain device data attribute %q", expected)
+		}
+	}
+
+	// 3. Exclusion badges
+	for _, expected := range []string{
+		"badge-scan-skip-deep",
+		"No Deep Scan",
+		"badge-scan-excluded",
+		"Excluded",
+		"badge-scan-skip-quick",
+		"No Quick Scan",
+	} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("expected index page to contain badge markup %q", expected)
+		}
+	}
+}
+

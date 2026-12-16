@@ -787,6 +787,7 @@ async function editDevice(ip) {
             customOS: row.dataset.customOsOriginal || row.dataset.customOs || '',
             customOSVersion: row.dataset.customOsVersionOriginal || row.dataset.customOsVersion || '',
             customOSFamily: row.dataset.customOsFamilyOriginal || row.dataset.customOsFamily || '',
+            scanMode: row.dataset.scanMode || '',
             os: row.dataset.osDisplay || row.dataset.os || '',
             osVersion: row.dataset.osVersion || '',
             osFamily: row.dataset.osFamily || '',
@@ -817,6 +818,10 @@ async function editDevice(ip) {
                         customHostname: '',
                         customWebURL: '',
                         customType: '',
+                        customOS: '',
+                        customOSVersion: '',
+                        customOSFamily: '',
+                        scanMode: '',
                         notes: '',
                         linkedMAC: '',
                         notifyOnSeen: false,
@@ -841,6 +846,7 @@ async function editDevice(ip) {
                             customOS: dev.custom_os || '',
                             customOSVersion: dev.custom_os_version || '',
                             customOSFamily: dev.custom_os_family || '',
+                            scanMode: dev.scan_mode || '',
                             os: dev.os || '',
                             osVersion: dev.os_version || '',
                             osFamily: dev.os_family || '',
@@ -920,6 +926,8 @@ async function editDevice(ip) {
     document.getElementById('edit-custom-type').value = deviceData.customType;
     const editCustomOS = document.getElementById('edit-custom-os');
     if (editCustomOS) editCustomOS.value = deviceData.customOS || '';
+    const editScanMode = document.getElementById('edit-scan-mode');
+    if (editScanMode) editScanMode.value = deviceData.scanMode || '';
     document.getElementById('edit-notes').value = deviceData.notes;
     const notifyOnSeenBox = document.getElementById('edit-notify-on-seen');
     if (notifyOnSeenBox) {
@@ -1128,13 +1136,14 @@ async function saveDevice() {
     const custom_web_url = document.getElementById('edit-custom-web-url').value;
     const custom_type = document.getElementById('edit-custom-type').value;
     const custom_os = document.getElementById('edit-custom-os')?.value ?? '';
+    const scan_mode = document.getElementById('edit-scan-mode')?.value ?? '';
     const group = document.getElementById('edit-group').value;
     const notes = document.getElementById('edit-notes').value;
     const linked_mac = document.getElementById('edit-linked-mac')?.value || '';
     const notify_on_seen = document.getElementById('edit-notify-on-seen')?.checked || false;
     const ansible_managed = document.getElementById('edit-ansible-managed')?.checked || false;
     try {
-        const result = await api('device', { ip, label, custom_hostname, custom_web_url, custom_type, custom_os, group, notes, linked_mac, notify_on_seen, ansible_managed }, 'POST');
+        const result = await api('device', { ip, label, custom_hostname, custom_web_url, custom_type, custom_os, scan_mode, group, notes, linked_mac, notify_on_seen, ansible_managed }, 'POST');
         if (result.success) {
             showToast('Device updated', 'success');
             closeModal();
@@ -1303,6 +1312,32 @@ function formatUptime(seconds) {
     if (hours > 0) return `${hours}h ${minutes}m`;
     if (minutes > 0) return `${minutes}m ${secs}s`;
     return `${secs}s`;
+}
+
+function formatScanModeLabel(mode) {
+    switch (mode) {
+        case 'skip_deep':
+            return 'Skip Deep Scan';
+        case 'skip_quick':
+            return 'Skip Quick Scan';
+        case 'skip_all':
+            return 'Exclude from All Scans';
+        default:
+            return 'Normal';
+    }
+}
+
+function getScanExclusionBadgeHtml(mode) {
+    switch (mode) {
+        case 'skip_deep':
+            return '<span class="badge badge-scan-exclusion badge-scan-skip-deep" data-tip="Excluded from deep scan sweeps">No Deep Scan</span>';
+        case 'skip_all':
+            return '<span class="badge badge-scan-exclusion badge-scan-excluded" data-tip="Excluded from all scan sweeps">Excluded</span>';
+        case 'skip_quick':
+            return '<span class="badge badge-scan-exclusion badge-scan-skip-quick" data-tip="Excluded from quick scan sweeps">No Quick Scan</span>';
+        default:
+            return '';
+    }
 }
 
 function safeHttpUrl(url) {
@@ -1805,6 +1840,9 @@ function syncDeviceSidebarTelemetry(data) {
 			sshEl.textContent = override === 'unavailable' ? 'Unavailable (manual)' : port > 0 ? `Available on port ${port}${override === 'available' ? ' (manual)' : ' (detected)'}` : 'Not detected';
 		}
 
+		const scanModeEl = document.getElementById('sb-scan-mode');
+		if (scanModeEl) scanModeEl.textContent = formatScanModeLabel(data.scanMode || '');
+
         const firstSeenEl = document.getElementById('sb-first-seen');
         if (firstSeenEl) firstSeenEl.textContent = data.firstseen || '—';
 
@@ -1834,6 +1872,9 @@ function populateSidebarEditForm(data) {
 
     const editCustomOS = document.getElementById('sb-edit-custom-os');
     if (editCustomOS) editCustomOS.value = data.customOsOriginal || data.customOs || '';
+
+    const editScanMode = document.getElementById('sb-edit-scan-mode');
+    if (editScanMode) editScanMode.value = data.scanMode || '';
 
     const editNotes = document.getElementById('sb-edit-notes');
     if (editNotes) editNotes.value = data.notes || '';
@@ -2220,6 +2261,7 @@ async function saveSidebarDevice() {
     const custom_web_url = document.getElementById('sb-edit-custom-web-url')?.value ?? '';
     const custom_type = document.getElementById('sb-edit-custom-type')?.value ?? '';
     const custom_os = document.getElementById('sb-edit-custom-os')?.value ?? '';
+    const scan_mode = document.getElementById('sb-edit-scan-mode')?.value ?? '';
     const notes = document.getElementById('sb-edit-notes')?.value ?? '';
     const ansible_managed = document.getElementById('sb-edit-ansible-managed')?.checked || false;
 	const ssh_override = document.getElementById('sb-edit-ssh-override')?.value ?? '';
@@ -2244,6 +2286,7 @@ async function saveSidebarDevice() {
             custom_web_url,
             custom_type,
             custom_os,
+            scan_mode,
             notes,
 			ansible_managed,
 			ssh_override,
@@ -2301,6 +2344,7 @@ async function saveSidebarDevice() {
             row.dataset.customOsOriginal = custom_os;
             row.dataset.notes = notes;
             row.dataset.ansibleManaged = ansible_managed ? 'true' : 'false';
+            row.dataset.scanMode = scan_mode;
 			row.dataset.sshOverride = ssh_override;
 			row.dataset.sshOverridePort = String(ssh_override_port);
 
@@ -2337,6 +2381,40 @@ async function saveSidebarDevice() {
                 sbAnsible.classList.toggle('active', ansible_managed);
                 sbAnsible.innerHTML = ansible_managed ? '🅰️ Ansible: On' : '🅰️ Ansible: Off';
                 sbAnsible.title = ansible_managed ? 'Ansible automation enabled (click to disable)' : 'Ansible automation disabled (click to enable)';
+            }
+
+            const sbScanMode = document.getElementById('sb-scan-mode');
+            if (sbScanMode) {
+                sbScanMode.textContent = formatScanModeLabel(scan_mode);
+            }
+
+            // Update Scan Policy badge in subrow connection strip
+            const subrow = deviceOperationState?.findSubrowForDeviceRow
+                ? deviceOperationState.findSubrowForDeviceRow(row, document)
+                : (row.nextElementSibling?.classList.contains('device-subrow') ? row.nextElementSibling : document.querySelector(`.device-subrow[data-ip="${CSS.escape(ip)}"]`));
+            if (subrow) {
+                const stripLeft = subrow.querySelector('.connection-strip-left');
+                if (stripLeft) {
+                    const existingBadge = stripLeft.querySelector('.badge-scan-exclusion');
+                    const badgeHtml = getScanExclusionBadgeHtml(scan_mode);
+                    if (existingBadge) {
+                        if (badgeHtml) {
+                            existingBadge.outerHTML = badgeHtml;
+                        } else {
+                            existingBadge.remove();
+                        }
+                    } else if (badgeHtml) {
+                        const temp = document.createElement('div');
+                        temp.innerHTML = badgeHtml;
+                        const badgeEl = temp.firstElementChild;
+                        if (badgeEl) stripLeft.prepend(badgeEl);
+                    }
+                    const noneEl = stripLeft.querySelector('.connection-none');
+                    const hasItems = stripLeft.querySelectorAll('.badge-scan-exclusion, .ssh-indicator, .ansible-indicator, .ssid-badge, .switch-badge').length > 0;
+                    if (noneEl) {
+                        noneEl.style.display = hasItems ? 'none' : '';
+                    }
+                }
             }
 
             // Update Hostname cell DOM
@@ -2458,6 +2536,8 @@ window.openTrafficModal = openTrafficModal;
 window.closeTrafficModal = closeTrafficModal;
 window.setTrafficModalRange = setTrafficModalRange;
 window.openTrafficModalForCurrentDevice = openTrafficModalForCurrentDevice;
+window.formatScanModeLabel = formatScanModeLabel;
+window.getScanExclusionBadgeHtml = getScanExclusionBadgeHtml;
 
 // Copy to clipboard.
 //
