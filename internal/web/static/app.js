@@ -2538,9 +2538,6 @@ window.setTrafficModalRange = setTrafficModalRange;
 window.openTrafficModalForCurrentDevice = openTrafficModalForCurrentDevice;
 window.formatScanModeLabel = formatScanModeLabel;
 window.getScanExclusionBadgeHtml = getScanExclusionBadgeHtml;
-window.loadScanExclusions = loadScanExclusions;
-window.addScanExclusion = addScanExclusion;
-window.deleteScanExclusion = deleteScanExclusion;
 
 // Copy to clipboard.
 //
