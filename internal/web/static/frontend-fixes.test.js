@@ -893,7 +893,13 @@ test('scan exclusion target autocomplete search and autofill', async () => {
         if (url === '/api/devices') {
             return {
                 ok: true,
-                json: async () => ({ success: true, data: mockDevices })
+                json: async () => ({
+                    success: true,
+                    data: {
+                        '192.168.1.50': mockDevices[0],
+                        '192.168.1.200': mockDevices[1],
+                    }
+                })
             };
         }
         return { ok: true, json: async () => ({ success: true, data: [] }) };

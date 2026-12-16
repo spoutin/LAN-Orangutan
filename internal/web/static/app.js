@@ -4801,23 +4801,26 @@ let activeAutocompleteIndex = -1;
 let currentAutocompleteMatches = [];
 
 async function fetchExclusionDevices() {
-    if (cachedExclusionDevices && Array.isArray(cachedExclusionDevices)) {
+    if (cachedExclusionDevices && Array.isArray(cachedExclusionDevices) && cachedExclusionDevices.length > 0) {
         return cachedExclusionDevices;
     }
     try {
         const res = await fetch('/api/devices');
         const data = await res.json();
-        if (data && data.success && Array.isArray(data.data)) {
-            cachedExclusionDevices = data.data;
-        } else if (Array.isArray(data)) {
-            cachedExclusionDevices = data;
-        } else {
-            cachedExclusionDevices = [];
+        let list = [];
+        if (data && data.success && data.data) {
+            list = Array.isArray(data.data) ? data.data : Object.values(data.data);
+        } else if (data && typeof data === 'object') {
+            list = Array.isArray(data) ? data : Object.values(data);
         }
+        if (Array.isArray(list) && list.length > 0) {
+            cachedExclusionDevices = list;
+            return list;
+        }
+        return list || [];
     } catch {
-        cachedExclusionDevices = [];
+        return [];
     }
-    return cachedExclusionDevices;
 }
 
 function selectScanExclusionDevice(device) {
