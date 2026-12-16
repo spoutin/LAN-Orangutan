@@ -692,3 +692,97 @@ test('scan exclusion presentation formats labels and badges correctly', () => {
     assert.equal(ctx.sandbox.getScanExclusionBadgeHtml(''), '');
 });
 
+test('scan exclusions settings management: load, add, and delete', async () => {
+    const tableBody = { innerHTML: '', addEventListener: () => {} };
+    const targetInput = { value: '192.168.1.100' };
+    const modeSelect = { value: 'skip_deep' };
+    const notesInput = { value: 'Critical server' };
+    const toast = {
+        innerHTML: '',
+        className: '',
+        style: {},
+        removeAttribute: () => {},
+        classList: { remove: () => {} }
+    };
+
+    let fetchCalls = [];
+    const ctx = loadAppContext({
+        'scan-exclusions-table-body': tableBody,
+        'new-exclusion-target': targetInput,
+        'new-exclusion-mode': modeSelect,
+        'new-exclusion-notes': notesInput,
+        'toast': toast,
+    });
+
+    ctx.sandbox.fetch = async (url, options = {}) => {
+        fetchCalls.push({ url, options });
+        if (url === '/api/scan/exclusions' && (!options.method || options.method === 'GET')) {
+            return {
+                ok: true,
+                json: async () => ({
+                    success: true,
+                    data: [
+                        {
+                            id: 10,
+                            target: '192.168.1.100',
+                            target_type: 'ip',
+                            mac: 'aa:bb:cc:dd:ee:ff',
+                            scan_mode: 'skip_deep',
+                            notes: 'Critical server',
+                            created_at: '2026-12-15T12:00:00Z',
+                        }
+                    ]
+                })
+            };
+        }
+        if (url === '/api/scan/exclusions' && options.method === 'POST') {
+            return {
+                ok: true,
+                json: async () => ({
+                    success: true,
+                    data: { id: 11 }
+                })
+            };
+        }
+        if (url === '/api/scan/exclusions/10' && options.method === 'DELETE') {
+            return {
+                ok: true,
+                json: async () => ({
+                    success: true,
+                    data: { message: 'deleted' }
+                })
+            };
+        }
+        return { ok: true, json: async () => ({ success: true, data: [] }) };
+    };
+
+    // 1. loadScanExclusions
+    await ctx.sandbox.loadScanExclusions();
+    assert.match(tableBody.innerHTML, /192\.168\.1\.100/);
+    assert.match(tableBody.innerHTML, /aa:bb:cc:dd:ee:ff/);
+    assert.match(tableBody.innerHTML, /Skip Deep Scan/);
+    assert.match(tableBody.innerHTML, /Critical server/);
+    assert.match(tableBody.innerHTML, /data-exclusion-id="10"/);
+
+    // 2. addScanExclusion
+    fetchCalls = [];
+    const evt = { preventDefault: () => {} };
+    await ctx.sandbox.addScanExclusion(evt);
+    const postCall = fetchCalls.find(c => c.url === '/api/scan/exclusions' && c.options.method === 'POST');
+    assert.ok(postCall, 'expected POST /api/scan/exclusions call');
+    assert.deepEqual(JSON.parse(postCall.options.body), {
+        target: '192.168.1.100',
+        scan_mode: 'skip_deep',
+        notes: 'Critical server'
+    });
+    assert.equal(targetInput.value, '');
+    assert.equal(notesInput.value, '');
+
+    // 3. deleteScanExclusion
+    fetchCalls = [];
+    await ctx.sandbox.deleteScanExclusion(10);
+    const deleteCall = fetchCalls.find(c => c.url === '/api/scan/exclusions/10' && c.options.method === 'DELETE');
+    assert.ok(deleteCall, 'expected DELETE /api/scan/exclusions/10 call');
+});
+
+

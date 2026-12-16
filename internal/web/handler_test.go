@@ -1899,3 +1899,45 @@ func TestIndexTemplateScanPolicyAndBadges(t *testing.T) {
 	}
 }
 
+func TestSettingsTemplateScanExclusions(t *testing.T) {
+	h, _ := newTestHandler(t, "")
+	rec := httptest.NewRecorder()
+	h.handleSettings(rec, httptest.NewRequest(http.MethodGet, "/settings", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("handleSettings status = %d, want 200", rec.Code)
+	}
+
+	body := rec.Body.String()
+
+	expectedSubstrings := []string{
+		"Scan Exclusions",
+		"Configure IPv4 or MAC addresses to skip during routine network sweeps and deep scans.",
+		`id="scan-exclusions-table"`,
+		`id="scan-exclusions-table-body"`,
+		`id="new-exclusion-target"`,
+		`id="new-exclusion-mode"`,
+		`id="new-exclusion-notes"`,
+		"+ Add Exclusion",
+		"skip_deep",
+		"Skip Deep Scan",
+		"skip_quick",
+		"Skip Quick Scan",
+		"skip_all",
+		"Exclude from All Scans",
+		"Target (IP/MAC)",
+		"Resolved Device / MAC",
+		"Exclusion Scope",
+		"Notes",
+		"Created",
+		"Actions",
+	}
+
+	for _, expected := range expectedSubstrings {
+		if !strings.Contains(body, expected) {
+			t.Errorf("expected settings page to contain %q", expected)
+		}
+	}
+}
+
+

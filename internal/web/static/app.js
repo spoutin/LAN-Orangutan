@@ -2538,6 +2538,9 @@ window.setTrafficModalRange = setTrafficModalRange;
 window.openTrafficModalForCurrentDevice = openTrafficModalForCurrentDevice;
 window.formatScanModeLabel = formatScanModeLabel;
 window.getScanExclusionBadgeHtml = getScanExclusionBadgeHtml;
+window.loadScanExclusions = loadScanExclusions;
+window.addScanExclusion = addScanExclusion;
+window.deleteScanExclusion = deleteScanExclusion;
 
 // Copy to clipboard.
 //
@@ -4660,3 +4663,183 @@ async function unlinkChildFromParent(childIP, parentIP) {
         showToast('Error: ' + e.message, 'error');
     }
 }
+
+// Scan Exclusions Management
+async function loadScanExclusions() {
+    const tbody = document.getElementById('scan-exclusions-table-body') || document.getElementById('exclusions-table-body');
+    if (!tbody) return;
+
+    try {
+        const res = await fetch('/api/scan/exclusions');
+        const data = await res.json();
+        if (!data.success || !Array.isArray(data.data)) {
+            tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: var(--danger);">Failed to load scan exclusions</td></tr>';
+            return;
+        }
+
+        const exclusions = data.data;
+        if (exclusions.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; padding: 1.5rem; color: var(--text-muted);">No scan exclusions configured. Add an IP or MAC above to skip during sweeps.</td></tr>';
+            return;
+        }
+
+        const renderRow = (typeof htmlUtils !== 'undefined' && htmlUtils.renderScanExclusionRowHtml)
+            ? htmlUtils.renderScanExclusionRowHtml
+            : renderScanExclusionRowFallback;
+
+        tbody.innerHTML = exclusions.map(renderRow).join('');
+    } catch (e) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: var(--danger);">Failed to load scan exclusions</td></tr>';
+    }
+}
+
+function renderScanExclusionRowFallback(ex) {
+    const escape = typeof escapeHtml === 'function' ? escapeHtml : (s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
+    const id = escape(String(ex?.id ?? ''));
+    const target = escape(ex?.target || '');
+    const mac = ex?.mac ? `<code>${escape(ex.mac)}</code>` : '<span style="color: var(--text-muted);">—</span>';
+    const notes = ex?.notes ? escape(ex.notes) : '<span style="color: var(--text-muted);">—</span>';
+    const mode = ex?.scan_mode || 'skip_deep';
+    let modeLabel = 'Normal';
+    let badgeClass = 'badge-scan-excluded';
+    if (mode === 'skip_deep') {
+        modeLabel = 'Skip Deep Scan';
+        badgeClass = 'badge-scan-skip-deep';
+    } else if (mode === 'skip_quick') {
+        modeLabel = 'Skip Quick Scan';
+        badgeClass = 'badge-scan-skip-quick';
+    } else if (mode === 'skip_all') {
+        modeLabel = 'Exclude from All Scans';
+        badgeClass = 'badge-scan-excluded';
+    } else if (mode) {
+        modeLabel = String(mode);
+    }
+    const createdDate = ex?.created_at ? new Date(ex.created_at).toLocaleDateString() : '—';
+
+    return `
+        <tr style="border-bottom: 1px solid var(--border);">
+            <td style="padding: 0.75rem 0.5rem; font-weight: 500;"><code>${target}</code></td>
+            <td style="padding: 0.75rem 0.5rem;">${mac}</td>
+            <td style="padding: 0.75rem 0.5rem;">
+                <span class="badge badge-scan-exclusion ${badgeClass}">${escape(modeLabel)}</span>
+            </td>
+            <td style="padding: 0.75rem 0.5rem; font-size: 0.9rem;">${notes}</td>
+            <td style="padding: 0.75rem 0.5rem; color: var(--text-muted); font-size: 0.85rem;">${escape(createdDate)}</td>
+            <td style="padding: 0.75rem 0.5rem; text-align: right;">
+                <button type="button" class="btn btn-danger btn-sm js-delete-exclusion" data-exclusion-id="${id}">Delete</button>
+            </td>
+        </tr>
+    `;
+}
+
+async function addScanExclusion(event) {
+    if (event && typeof event.preventDefault === 'function') {
+        event.preventDefault();
+    }
+
+    const targetInput = document.getElementById('new-exclusion-target');
+    const modeSelect = document.getElementById('new-exclusion-mode');
+    const notesInput = document.getElementById('new-exclusion-notes');
+
+    const target = targetInput ? targetInput.value.trim() : '';
+    const scan_mode = modeSelect ? modeSelect.value : 'skip_deep';
+    const notes = notesInput ? notesInput.value.trim() : '';
+
+    if (!target) {
+        showToast('Target IP or MAC address is required', 'error');
+        return;
+    }
+
+    try {
+        const res = await fetch('/api/scan/exclusions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ target, scan_mode, notes })
+        });
+        const data = await res.json();
+        if (data.success) {
+            showToast('Scan exclusion added', 'success');
+            if (targetInput) targetInput.value = '';
+            if (notesInput) notesInput.value = '';
+            await loadScanExclusions();
+        } else {
+            showToast(data.error || 'Failed to add scan exclusion', 'error');
+        }
+    } catch (e) {
+        showToast('Error: ' + e.message, 'error');
+    }
+}
+
+async function deleteScanExclusion(id) {
+    if (!id) return;
+    if (typeof confirm === 'function' && !confirm('Are you sure you want to delete this scan exclusion?')) {
+        return;
+    }
+
+    try {
+        const res = await fetch(`/api/scan/exclusions/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' }
+        });
+        const data = await res.json();
+        if (data.success) {
+            showToast('Scan exclusion deleted', 'success');
+            await loadScanExclusions();
+        } else {
+            showToast(data.error || 'Failed to delete scan exclusion', 'error');
+        }
+    } catch (e) {
+        showToast('Error: ' + e.message, 'error');
+    }
+}
+
+(function initScanExclusions() {
+    function shouldLoad() {
+        if (typeof window !== 'undefined' && window.location && typeof window.location.pathname === 'string') {
+            if (window.location.pathname.startsWith('/settings')) return true;
+        }
+        if (typeof document !== 'undefined') {
+            if (document.getElementById('scan-exclusions-table') || document.getElementById('exclusions-table')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function setup() {
+        const tableBody = document.getElementById('scan-exclusions-table-body') || document.getElementById('exclusions-table-body');
+        if (tableBody) {
+            tableBody.addEventListener('click', (e) => {
+                const btn = e.target.closest('.js-delete-exclusion');
+                if (!btn) return;
+                const id = btn.dataset.exclusionId;
+                if (id) deleteScanExclusion(id);
+            });
+        }
+
+        const form = document.getElementById('scan-exclusion-form');
+        if (form && !form.hasAttribute('data-bound')) {
+            form.setAttribute('data-bound', 'true');
+            form.addEventListener('submit', addScanExclusion);
+        }
+
+        if (shouldLoad()) {
+            loadScanExclusions();
+        }
+    }
+
+    if (typeof document !== 'undefined') {
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', setup);
+        } else {
+            setup();
+        }
+    }
+})();
+
+if (typeof window !== 'undefined') {
+    window.loadScanExclusions = loadScanExclusions;
+    window.addScanExclusion = addScanExclusion;
+    window.deleteScanExclusion = deleteScanExclusion;
+}
+
