@@ -591,7 +591,7 @@ func TestDeepScan_TracksFailedAndWarningStatus(t *testing.T) {
 		t.Fatalf("GET /api/scans/history/{id} returned status %d: %s", detailW.Code, detailW.Body.String())
 	}
 	var detailResp struct {
-		Success bool                    `json:"success"`
+		Success bool                     `json:"success"`
 		Data    *types.ScanHistoryRecord `json:"data"`
 	}
 	if err := json.NewDecoder(detailW.Body).Decode(&detailResp); err != nil {
@@ -2688,4 +2688,3 @@ func TestStage2DeepScan_OnDemandOverrideScansExcludedDevice(t *testing.T) {
 		t.Errorf("expected 10.20.0.50 to be scanned on-demand with override, got: %v", scannedHosts)
 	}
 }
-

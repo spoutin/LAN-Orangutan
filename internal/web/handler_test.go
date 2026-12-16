@@ -1939,5 +1939,3 @@ func TestSettingsTemplateScanExclusions(t *testing.T) {
 		}
 	}
 }
-
-

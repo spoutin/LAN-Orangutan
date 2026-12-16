@@ -45,10 +45,10 @@ type Scanner struct {
 	minInterval time.Duration
 	// serviceDetection turns on the opt-in probe that identifies devices by
 	// their open ports. Off by default; a scan stays a quiet ping sweep.
-	serviceDetection bool
-	enablePortScan   bool
-	portScanRange    string
-	remoteRunner     RemoteRunner
+	serviceDetection  bool
+	enablePortScan    bool
+	portScanRange     string
+	remoteRunner      RemoteRunner
 	localPrivileged   atomic.Int32 // 0 = unset, 1 = false, 2 = true
 	hooks             Hooks
 	exclusionResolver func(ip, mac string) string

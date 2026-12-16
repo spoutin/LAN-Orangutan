@@ -522,5 +522,3 @@ func TestFillWindowsNames_SkipsExcludedDevices(t *testing.T) {
 		t.Errorf("expected 192.168.1.30 (skip_all) NOT to be queried")
 	}
 }
-
-

@@ -675,4 +675,3 @@ func TestProcessMissingDevices_DualExclusionNoDuplicates(t *testing.T) {
 		t.Fatalf("expected exactly 1 leave event, got %d", eventCount)
 	}
 }
-
