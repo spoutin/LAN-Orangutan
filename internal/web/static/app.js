@@ -4833,7 +4833,7 @@ function selectScanExclusionDevice(device) {
         targetInput.value = device.mac || device.ip || '';
     }
     if (notesInput && (!notesInput.value || notesInput.value.trim() === '')) {
-        const note = device.label || device.custom_hostname || device.hostname || '';
+        const note = device.label || device.custom_hostname || device.unifi_name || device.hostname || '';
         if (note) {
             notesInput.value = note;
         }
@@ -4864,13 +4864,17 @@ async function handleScanExclusionAutocompleteInput() {
     const matches = devices.filter(d => {
         const host = (d.hostname || '').toLowerCase();
         const customHost = (d.custom_hostname || '').toLowerCase();
+        const unifiName = (d.unifi_name || '').toLowerCase();
         const label = (d.label || '').toLowerCase();
+        const vendor = (d.vendor || '').toLowerCase();
         const ip = (d.ip || '').toLowerCase();
         const mac = (d.mac || '').toLowerCase();
         const net = (d.network_name || '').toLowerCase();
         return host.includes(query) ||
                customHost.includes(query) ||
+               unifiName.includes(query) ||
                label.includes(query) ||
+               vendor.includes(query) ||
                ip.includes(query) ||
                mac.includes(query) ||
                net.includes(query);
@@ -4893,7 +4897,7 @@ async function handleScanExclusionAutocompleteInput() {
 
     let html = '';
     matches.forEach((d, idx) => {
-        const name = d.label || d.custom_hostname || d.hostname || d.ip || 'Unknown Device';
+        const name = d.label || d.custom_hostname || d.unifi_name || d.hostname || d.ip || 'Unknown Device';
         const netBadge = d.network_name ? `<span class="autocomplete-badge">${esc(d.network_name)}</span>` : '';
         html += `
             <div class="autocomplete-item" data-index="${idx}" role="option">
