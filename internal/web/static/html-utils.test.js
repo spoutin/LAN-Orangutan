@@ -37,6 +37,11 @@ test('sanitizeHttpUrl allows http/https and rejects javascript/data schemes', ()
     assert.equal(sanitizeHttpUrl(null), '');
 });
 
+test('html-utils exports renderTokenRowHtml on global scope for inline template scripts', () => {
+    assert.equal(typeof globalThis.renderTokenRowHtml, 'function');
+    assert.equal(typeof globalThis.htmlUtils?.renderTokenRowHtml, 'function');
+});
+
 test('renderTokenRowHtml escapes token name/prefix and avoids inline onclick', () => {
     const html = renderTokenRowHtml({
         id: 42,

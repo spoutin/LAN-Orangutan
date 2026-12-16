@@ -1,8 +1,7 @@
 (function (root, factory) {
     const utils = factory();
     if (typeof module === 'object' && module.exports) module.exports = utils;
-    root.escapeHtml = utils.escapeHtml;
-    root.sanitizeHttpUrl = utils.sanitizeHttpUrl;
+    Object.assign(root, utils);
     root.htmlUtils = utils;
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
     function escapeHtml(str) {

@@ -531,18 +531,41 @@ orangutan export out.csv</code></pre>
                     tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; padding: 1.5rem; color: var(--text-muted);">No API tokens configured yet. Generate one above to connect Ansible or external scripts.</td></tr>';
                     return;
                 }
+                const renderRow = (typeof renderTokenRowHtml === 'function')
+                    ? renderTokenRowHtml
+                    : (typeof htmlUtils !== 'undefined' && typeof htmlUtils.renderTokenRowHtml === 'function')
+                        ? htmlUtils.renderTokenRowHtml
+                        : (typeof window !== 'undefined' && typeof window.renderTokenRowHtml === 'function')
+                            ? window.renderTokenRowHtml
+                            : null;
                 tbody.innerHTML = tokens.map(t => {
                     const createdDate = new Date(t.created_at).toLocaleDateString();
                     const lastUsed = t.last_used_at ? new Date(t.last_used_at).toLocaleString() : 'Never';
-                    return renderTokenRowHtml({
-                        id: t.id,
-                        name: t.name,
-                        token_prefix: t.token_prefix,
-                        createdDate,
-                        lastUsed
-                    });
+                    if (renderRow) {
+                        return renderRow({
+                            id: t.id,
+                            name: t.name,
+                            token_prefix: t.token_prefix,
+                            createdDate,
+                            lastUsed
+                        });
+                    }
+                    const safeName = (typeof escapeHtml === 'function') ? escapeHtml(t.name) : t.name;
+                    const safePrefix = (typeof escapeHtml === 'function') ? escapeHtml(t.token_prefix) : t.token_prefix;
+                    return `
+                        <tr style="border-bottom: 1px solid var(--border);">
+                            <td style="padding: 0.75rem 0.5rem; font-weight: 500;">${safeName}</td>
+                            <td style="padding: 0.75rem 0.5rem;"><code style="background: var(--bg-primary); padding: 0.2rem 0.4rem; border-radius: 4px; font-size: 0.85rem;">${safePrefix}…</code></td>
+                            <td style="padding: 0.75rem 0.5rem; color: var(--text-muted); font-size: 0.85rem;">${createdDate}</td>
+                            <td style="padding: 0.75rem 0.5rem; color: var(--text-muted); font-size: 0.85rem;">${lastUsed}</td>
+                            <td style="padding: 0.75rem 0.5rem; text-align: right;">
+                                <button type="button" class="btn btn-danger btn-sm js-delete-token" data-token-id="${t.id}" data-token-name="${safeName}">Revoke</button>
+                            </td>
+                        </tr>
+                    `;
                 }).join('');
             } catch (e) {
+                console.error('Failed to load tokens:', e);
                 tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; color: var(--danger);">Failed to load tokens</td></tr>';
             }
         }
