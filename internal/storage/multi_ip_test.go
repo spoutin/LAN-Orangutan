@@ -612,3 +612,79 @@ func TestMergeDevicesWithMoves_PreservesPrimaryNetworkNameAndMigratesMergedRows(
 		t.Errorf("expected 10.0.5.1 presence migrated to 10.0.5.2 (count >= 2), got %d", migratedPres)
 	}
 }
+
+func TestManualIPAttachmentManagement(t *testing.T) {
+	s := newTestStorage(t)
+	defer s.Close()
+
+	s.SetNetworkNames(map[string]string{
+		"192.168.1.0/24": "Home LAN",
+		"10.0.0.0/24":    "VLAN 10",
+	})
+
+	// 1. Initial device at 192.168.1.50
+	initial := types.Device{
+		IP:       "192.168.1.50",
+		MAC:      "aa:bb:cc:dd:ee:88",
+		Hostname: "my-nas",
+		Label:    "Primary Storage",
+		Notes:    "Custom note",
+	}
+	if _, _, err := s.MergeDevices([]types.Device{initial}); err != nil {
+		t.Fatalf("failed to merge initial device: %v", err)
+	}
+
+	// Record presence history and open port for 192.168.1.50
+	if _, err := s.db.Exec(`
+		INSERT INTO device_presence_history (ip, mac, hostname, event, duration, created_at)
+		VALUES ('192.168.1.50', 'aa:bb:cc:dd:ee:88', 'my-nas', 'join', 0, CURRENT_TIMESTAMP)
+	`); err != nil {
+		t.Fatalf("failed to insert presence history: %v", err)
+	}
+
+	// 2. Add new IP attachment 10.0.0.88
+	dev, err := s.AddDeviceIPAttachment("aa:bb:cc:dd:ee:88", "10.0.0.88")
+	if err != nil {
+		t.Fatalf("AddDeviceIPAttachment failed: %v", err)
+	}
+	if len(dev.IPs) < 2 {
+		t.Fatalf("expected at least 2 attached IPs, got %d: %+v", len(dev.IPs), dev.IPs)
+	}
+
+	// 3. Promote 10.0.0.88 to primary IP
+	dev, err = s.SetPrimaryDeviceIP("aa:bb:cc:dd:ee:88", "10.0.0.88")
+	if err != nil {
+		t.Fatalf("SetPrimaryDeviceIP failed: %v", err)
+	}
+	if dev.IP != "10.0.0.88" {
+		t.Fatalf("expected primary IP '10.0.0.88', got %q", dev.IP)
+	}
+	if dev.Label != "Primary Storage" || dev.Notes != "Custom note" {
+		t.Errorf("custom labels/notes lost on primary IP change: %+v", dev)
+	}
+
+	// 4. Remove old IP 192.168.1.50 with purgeHistory = true
+	dev, err = s.RemoveDeviceIPAttachment("aa:bb:cc:dd:ee:88", "192.168.1.50", true)
+	if err != nil {
+		t.Fatalf("RemoveDeviceIPAttachment failed: %v", err)
+	}
+	for _, att := range dev.IPs {
+		if att.IP == "192.168.1.50" {
+			t.Fatalf("expected 192.168.1.50 to be removed from IPs, but still present: %+v", dev.IPs)
+		}
+	}
+
+	// Check that presence history for 192.168.1.50 was purged
+	var presCount int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM device_presence_history WHERE ip = '192.168.1.50'`).Scan(&presCount); err != nil {
+		t.Fatalf("failed to query presence count: %v", err)
+	}
+	if presCount != 0 {
+		t.Errorf("expected 0 presence history rows for purged IP, got %d", presCount)
+	}
+
+	// Check that old device row 192.168.1.50 no longer exists
+	if oldDev := s.GetDevice("192.168.1.50"); oldDev != nil {
+		t.Errorf("expected old IP device row to be nil, got %+v", oldDev)
+	}
+}

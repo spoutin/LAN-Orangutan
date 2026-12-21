@@ -931,6 +931,60 @@ test('scan exclusion target autocomplete search and autofill', async () => {
     assert.equal(suggestionsBox.style.display, 'none');
 });
 
+test('sidebar IP management: add, set primary, and remove with purge', async () => {
+    let confirmCalled = false;
+    globalThis.confirm = () => { confirmCalled = true; return true; };
+
+    const ipContainer = {
+        innerHTML: '',
+        addEventListener: (event, handler) => { ipContainer['on' + event] = handler; }
+    };
+
+    let fetchCalls = [];
+    const ctx = loadAppContext({
+        'sb-ip': ipContainer,
+        'sb-edit-ip': { value: '192.168.1.50' },
+        'toast': { classList: { remove: () => {} }, style: {}, innerHTML: '' },
+    });
+
+    ctx.sandbox.fetch = async (url, options = {}) => {
+        fetchCalls.push({ url, options });
+        return {
+            ok: true,
+            json: async () => ({
+                success: true,
+                data: {
+                    ip: '10.0.0.50',
+                    mac: 'aa:bb:cc:dd:ee:88',
+                    ips: [
+                        { ip: '10.0.0.50', network_name: 'VLAN 10' }
+                    ]
+                }
+            })
+        };
+    };
+
+    assert.ok(typeof ctx.sandbox.submitSidebarAddIP === 'function', 'expected submitSidebarAddIP function');
+
+    // 1. Add IP
+    await ctx.sandbox.submitSidebarAddIP('10.0.0.50');
+    const postCall = fetchCalls.find(c => c.url === '/api/devices/192.168.1.50/ips' && c.options.method === 'POST');
+    assert.ok(postCall, 'expected POST /api/devices/192.168.1.50/ips');
+    assert.deepEqual(JSON.parse(postCall.options.body), { ip: '10.0.0.50' });
+
+    // 2. Set primary IP
+    fetchCalls = [];
+    await ctx.sandbox.setPrimaryDeviceIP('192.168.1.50', '10.0.0.50');
+    const putCall = fetchCalls.find(c => c.url === '/api/devices/192.168.1.50/ips/10.0.0.50/primary' && c.options.method === 'PUT');
+    assert.ok(putCall, 'expected PUT /api/devices/192.168.1.50/ips/10.0.0.50/primary');
+
+    // 3. Remove old IP with purge
+    fetchCalls = [];
+    await ctx.sandbox.removeDeviceIPAttachment('10.0.0.50', '192.168.1.50', true);
+    const delCall = fetchCalls.find(c => c.url.includes('/api/devices/10.0.0.50/ips/192.168.1.50') && c.options.method === 'DELETE');
+    assert.ok(delCall, 'expected DELETE /api/devices/10.0.0.50/ips/192.168.1.50?purge=true');
+});
+
 
 
 

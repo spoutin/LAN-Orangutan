@@ -82,14 +82,39 @@
             ips = data.ips;
         } else if (data.ipsJson && typeof data.ipsJson === 'string') {
             try { ips = JSON.parse(data.ipsJson); } catch (_) {}
+        } else if (typeof data.ips === 'string' && data.ips.includes(',')) {
+            ips = data.ips.split(',').map(s => s.trim()).filter(Boolean);
         }
 
         if (Array.isArray(ips) && ips.length > 1) {
-            const html = ips.map(att => {
-                const net = att.network_name || att.networkName || data.network || 'LAN';
+            const primaryIP = data.ip || '';
+            const html = `<div class="sb-ip-list" style="display: flex; flex-direction: column; gap: 4px; width: 100%;">` + ips.map(att => {
+                const ipStr = typeof att === 'string' ? att : att.ip;
+                const net = (typeof att === 'object' && (att.network_name || att.networkName)) ? (att.network_name || att.networkName) : (data.network || 'LAN');
                 const colorKey = getNetworkColorKey(net);
-                return `<div style="font-family: var(--font-mono);">${escapeHtml(att.ip)} <span class="network-badge net-${colorKey}" style="margin-left:4px; font-size:0.7rem;">${escapeHtml(net)}</span></div>`;
-            }).join('');
+                const isPrimary = (ipStr === primaryIP);
+                return `
+                    <div class="sb-ip-row" data-ip="${escapeHtml(ipStr)}" style="display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 0;">
+                        <div class="sb-ip-main" style="display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden;">
+                            <code class="sb-ip-text" style="font-family: var(--font-mono); font-size: 0.85rem;">${escapeHtml(ipStr)}</code>
+                            <span class="network-badge net-${colorKey}" style="font-size: 0.7rem;">${escapeHtml(net)}</span>
+                            ${isPrimary ? '<span class="badge sb-ip-badge-primary" style="font-size: 0.65rem; padding: 1px 4px; background: rgba(47, 127, 212, 0.15); color: #2f7fd4; border: 1px solid rgba(47, 127, 212, 0.3);">Primary</span>' : ''}
+                        </div>
+                        <div class="sb-ip-actions" style="display: flex; align-items: center; gap: 2px;">
+                            ${!isPrimary ? `<button type="button" class="btn-action-icon js-set-primary-ip" data-ip="${escapeHtml(ipStr)}" title="Set as primary IP" aria-label="Set as primary IP" style="background: none; border: none; cursor: pointer; color: var(--accent-primary); font-size: 0.85rem; padding: 1px 4px;">★</button>` : ''}
+                            <button type="button" class="btn-action-icon btn-action-danger js-remove-ip" data-ip="${escapeHtml(ipStr)}" title="Remove IP and purge history" aria-label="Remove IP and purge history" style="background: none; border: none; cursor: pointer; color: var(--danger, #ef4444); font-size: 1rem; line-height: 1; padding: 1px 4px;">×</button>
+                        </div>
+                    </div>
+                `;
+            }).join('') + `</div>
+            <div class="sb-ip-add-container" style="margin-top: 6px; width: 100%;">
+                <button type="button" class="btn btn-sm btn-secondary js-toggle-add-ip" style="padding: 2px 8px; font-size: 0.75rem;">+ Add IP</button>
+                <div class="sb-ip-add-form" style="display: none; margin-top: 0.4rem; gap: 0.4rem; align-items: center;">
+                    <input type="text" class="input input-sm js-new-ip-input" placeholder="e.g. 192.168.1.100" style="padding: 2px 6px; font-size: 0.78rem; font-family: var(--font-mono); width: 140px;">
+                    <button type="button" class="btn btn-sm btn-primary js-save-new-ip" style="padding: 2px 8px; font-size: 0.75rem;">Save</button>
+                    <button type="button" class="btn btn-sm btn-secondary js-cancel-new-ip" style="padding: 2px 6px; font-size: 0.75rem;">Cancel</button>
+                </div>
+            </div>`;
             return { isHTML: true, html };
         }
 

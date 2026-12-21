@@ -1719,6 +1719,33 @@ function syncDeviceSidebarTelemetry(data) {
 
             if (res.isHTML) {
                 ipEl.innerHTML = res.html;
+            } else if (data.ip) {
+                const net = data.network || 'LAN';
+                const colorKey = (typeof deviceOperationState !== 'undefined' && deviceOperationState.getNetworkColorKey)
+                    ? deviceOperationState.getNetworkColorKey(net)
+                    : 'blue';
+                ipEl.innerHTML = `
+                    <div class="sb-ip-list" style="display: flex; flex-direction: column; gap: 4px; width: 100%;">
+                        <div class="sb-ip-row" data-ip="${escapeHtml(data.ip)}" style="display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 0;">
+                            <div class="sb-ip-main" style="display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden;">
+                                <code class="sb-ip-text" style="font-family: var(--font-mono); font-size: 0.85rem;">${escapeHtml(data.ip)}</code>
+                                <span class="network-badge net-${colorKey}" style="font-size: 0.7rem;">${escapeHtml(net)}</span>
+                                <span class="badge sb-ip-badge-primary" style="font-size: 0.65rem; padding: 1px 4px; background: rgba(47, 127, 212, 0.15); color: #2f7fd4; border: 1px solid rgba(47, 127, 212, 0.3);">Primary</span>
+                            </div>
+                            <div class="sb-ip-actions" style="display: flex; align-items: center; gap: 2px;">
+                                <button type="button" class="btn-action-icon btn-action-danger js-remove-ip" data-ip="${escapeHtml(data.ip)}" title="Remove IP and purge history" aria-label="Remove IP and purge history" style="background: none; border: none; cursor: pointer; color: var(--danger, #ef4444); font-size: 1rem; line-height: 1; padding: 1px 4px;">×</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="sb-ip-add-container" style="margin-top: 6px; width: 100%;">
+                        <button type="button" class="btn btn-sm btn-secondary js-toggle-add-ip" style="padding: 2px 8px; font-size: 0.75rem;">+ Add IP</button>
+                        <div class="sb-ip-add-form" style="display: none; margin-top: 0.4rem; gap: 0.4rem; align-items: center;">
+                            <input type="text" class="input input-sm js-new-ip-input" placeholder="e.g. 192.168.1.100" style="padding: 2px 6px; font-size: 0.78rem; font-family: var(--font-mono); width: 140px;">
+                            <button type="button" class="btn btn-sm btn-primary js-save-new-ip" style="padding: 2px 8px; font-size: 0.75rem;">Save</button>
+                            <button type="button" class="btn btn-sm btn-secondary js-cancel-new-ip" style="padding: 2px 6px; font-size: 0.75rem;">Cancel</button>
+                        </div>
+                    </div>
+                `;
             } else {
                 ipEl.textContent = res.text;
             }
@@ -5040,6 +5067,183 @@ function initScanExclusionAutocomplete() {
     }
 })();
 
+async function submitSidebarAddIP(newIP) {
+    const currentIP = document.getElementById('sb-edit-ip')?.value;
+    if (!currentIP) return;
+
+    let ip = newIP;
+    if (!ip) {
+        const input = document.querySelector('.js-new-ip-input');
+        ip = input?.value?.trim();
+    }
+    if (!ip) {
+        showToast('Please enter an IPv4 address', 'error');
+        return;
+    }
+
+    try {
+        const res = await fetch(`/api/devices/${encodeURIComponent(currentIP)}/ips`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ip })
+        });
+        const data = await res.json();
+        if (data && data.success) {
+            showToast(`Added IP ${ip}`, 'success');
+            if (typeof refreshInPlace === 'function') {
+                await refreshInPlace();
+            }
+            if (data.data && typeof populateSidebar === 'function') {
+                populateSidebar(data.data);
+            }
+        } else {
+            showToast(data.error || 'Failed to add IP attachment', 'error');
+        }
+    } catch (e) {
+        showToast('Error: ' + e.message, 'error');
+    }
+}
+
+async function setPrimaryDeviceIP(currentIP, targetIP) {
+    const devIP = currentIP || document.getElementById('sb-edit-ip')?.value;
+    if (!devIP || !targetIP) return;
+
+    try {
+        const res = await fetch(`/api/devices/${encodeURIComponent(devIP)}/ips/${encodeURIComponent(targetIP)}/primary`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' }
+        });
+        const data = await res.json();
+        if (data && data.success) {
+            showToast(`Set ${targetIP} as primary IP`, 'success');
+            if (typeof refreshInPlace === 'function') {
+                await refreshInPlace();
+            }
+            if (data.data && typeof populateSidebar === 'function') {
+                populateSidebar(data.data);
+            }
+        } else {
+            showToast(data.error || 'Failed to set primary IP', 'error');
+        }
+    } catch (e) {
+        showToast('Error: ' + e.message, 'error');
+    }
+}
+
+async function removeDeviceIPAttachment(currentIP, targetIP, purge = true) {
+    const devIP = currentIP || document.getElementById('sb-edit-ip')?.value;
+    if (!devIP || !targetIP) return;
+
+    try {
+        const res = await fetch(`/api/devices/${encodeURIComponent(devIP)}/ips/${encodeURIComponent(targetIP)}?purge=${purge ? 'true' : 'false'}`, {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' }
+        });
+        const data = await res.json();
+        if (data && data.success) {
+            showToast(`IP ${targetIP} removed and history purged`, 'success');
+            if (typeof refreshInPlace === 'function') {
+                await refreshInPlace();
+            }
+            if (data.data && typeof populateSidebar === 'function') {
+                populateSidebar(data.data);
+            } else if (!data.data && typeof closeDeviceSidebar === 'function') {
+                closeDeviceSidebar();
+            }
+        } else {
+            showToast(data.error || 'Failed to remove IP', 'error');
+        }
+    } catch (e) {
+        showToast('Error: ' + e.message, 'error');
+    }
+}
+
+function handleSidebarIPAction(e) {
+    const target = e.target;
+    if (!target) return;
+
+    const toggleBtn = target.closest?.('.js-toggle-add-ip');
+    if (toggleBtn) {
+        const container = toggleBtn.closest('.sb-ip-add-container');
+        const form = container?.querySelector('.sb-ip-add-form');
+        if (form) {
+            const isHidden = form.style.display === 'none' || !form.style.display;
+            form.style.display = isHidden ? 'flex' : 'none';
+            toggleBtn.style.display = isHidden ? 'none' : 'inline-block';
+            if (isHidden) {
+                const input = form.querySelector('.js-new-ip-input');
+                input?.focus();
+            }
+        }
+        return;
+    }
+
+    const cancelBtn = target.closest?.('.js-cancel-new-ip');
+    if (cancelBtn) {
+        const container = cancelBtn.closest('.sb-ip-add-container');
+        const form = container?.querySelector('.sb-ip-add-form');
+        const toggle = container?.querySelector('.js-toggle-add-ip');
+        if (form) form.style.display = 'none';
+        if (toggle) toggle.style.display = 'inline-block';
+        const input = form?.querySelector('.js-new-ip-input');
+        if (input) input.value = '';
+        return;
+    }
+
+    const saveBtn = target.closest?.('.js-save-new-ip');
+    if (saveBtn) {
+        submitSidebarAddIP();
+        return;
+    }
+
+    const primaryBtn = target.closest?.('.js-set-primary-ip');
+    if (primaryBtn) {
+        const ip = primaryBtn.dataset?.ip ?? primaryBtn.getAttribute?.('data-ip');
+        if (ip) {
+            setPrimaryDeviceIP(null, ip);
+        }
+        return;
+    }
+
+    const removeBtn = target.closest?.('.js-remove-ip');
+    if (removeBtn) {
+        const ip = removeBtn.dataset?.ip ?? removeBtn.getAttribute?.('data-ip');
+        if (ip) {
+            const confirmed = (typeof confirm === 'function') ? confirm(`Remove IP ${ip} from this device and purge its history?`) : true;
+            if (confirmed) {
+                removeDeviceIPAttachment(null, ip, true);
+            }
+        }
+        return;
+    }
+}
+
+(function initSidebarIPHandlers() {
+    function setup() {
+        const ipEl = document.getElementById('sb-ip');
+        if (ipEl && (!ipEl.hasAttribute || !ipEl.hasAttribute('data-ip-handlers-bound'))) {
+            ipEl.setAttribute?.('data-ip-handlers-bound', 'true');
+            ipEl.addEventListener?.('click', handleSidebarIPAction);
+            ipEl.addEventListener?.('keydown', (e) => {
+                if (e.key === 'Enter' && e.target?.classList?.contains?.('js-new-ip-input')) {
+                    e.preventDefault();
+                    submitSidebarAddIP();
+                } else if (e.key === 'Escape' && e.target?.classList?.contains?.('js-new-ip-input')) {
+                    const cancelBtn = e.target.closest?.('.sb-ip-add-form')?.querySelector?.('.js-cancel-new-ip');
+                    cancelBtn?.click?.();
+                }
+            });
+        }
+    }
+    if (typeof document !== 'undefined') {
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', setup);
+        } else {
+            setup();
+        }
+    }
+})();
+
 if (typeof window !== 'undefined') {
     window.loadScanExclusions = loadScanExclusions;
     window.addScanExclusion = addScanExclusion;
@@ -5047,5 +5251,9 @@ if (typeof window !== 'undefined') {
     window.initScanExclusionAutocomplete = initScanExclusionAutocomplete;
     window.handleScanExclusionAutocompleteInput = handleScanExclusionAutocompleteInput;
     window.selectScanExclusionDevice = selectScanExclusionDevice;
+    window.submitSidebarAddIP = submitSidebarAddIP;
+    window.setPrimaryDeviceIP = setPrimaryDeviceIP;
+    window.removeDeviceIPAttachment = removeDeviceIPAttachment;
+    window.handleSidebarIPAction = handleSidebarIPAction;
 }
 
