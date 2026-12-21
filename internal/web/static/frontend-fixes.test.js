@@ -985,6 +985,93 @@ test('sidebar IP management: add, set primary, and remove with purge', async () 
     assert.ok(delCall, 'expected DELETE /api/devices/10.0.0.50/ips/192.168.1.50?purge=true');
 });
 
+test('setPrimaryDeviceIP keeps right sidebar open across refresh when primary IP changes', async () => {
+    const makeClassList = (initial = []) => {
+        const set = new Set(initial);
+        return {
+            add: (...cls) => cls.forEach(c => set.add(c)),
+            remove: (...cls) => cls.forEach(c => set.delete(c)),
+            contains: c => set.has(c),
+        };
+    };
+
+    const sidebar = {
+        id: 'device-sidebar',
+        classList: makeClassList(['device-sidebar']),
+    };
+
+    const oldRow = {
+        dataset: { ip: '192.168.1.50', mac: 'aa:bb:cc:dd:ee:88' },
+        classList: makeClassList(['device-row', 'selected-row'])
+    };
+
+    const newRow = {
+        dataset: { ip: '10.0.0.50', mac: 'aa:bb:cc:dd:ee:88' },
+        classList: makeClassList(['device-row'])
+    };
+
+    let closeSidebarCalled = false;
+    const ctx = loadAppContext({
+        'device-sidebar': sidebar,
+        'sb-edit-ip': { value: '192.168.1.50' },
+        'devices-tbody': {
+            replaceWith: () => {},
+            querySelectorAll: () => [newRow]
+        }
+    }, {
+        querySelector(sel) {
+            if (sel === '.device-row.selected-row') return oldRow;
+            if (sel === '.device-row[data-ip="192.168.1.50"]') return null;
+            if (sel === '.device-row[data-ip="10.0.0.50"]') return newRow;
+            if (sel === '.device-row[data-mac="aa\\:bb\\:cc\\:dd\\:ee\\:88"]' || sel === '.device-row[data-mac="aa:bb:cc:dd:ee:88"]') return newRow;
+            return null;
+        }
+    });
+
+    ctx.sandbox.location = { href: 'http://localhost:291/' };
+    ctx.sandbox.CSS = { escape: s => s };
+    ctx.sandbox.DOMParser = class {
+        parseFromString() {
+            return {
+                getElementById: (id) => (id === 'devices-tbody' ? { replaceWith: () => {} } : null),
+                querySelector: () => null,
+            };
+        }
+    };
+
+    const origClose = ctx.sandbox.closeDeviceSidebar;
+    ctx.sandbox.closeDeviceSidebar = (opts) => {
+        closeSidebarCalled = true;
+        sidebar.classList.add('hidden');
+        if (origClose) origClose(opts);
+    };
+
+    ctx.sandbox.fetch = async (url, options = {}) => {
+        if (url.includes('/primary')) {
+            return {
+                ok: true,
+                json: async () => ({
+                    success: true,
+                    data: {
+                        ip: '10.0.0.50',
+                        mac: 'aa:bb:cc:dd:ee:88',
+                        ips: [{ ip: '10.0.0.50' }, { ip: '192.168.1.50' }]
+                    }
+                })
+            };
+        }
+        return {
+            ok: true,
+            text: async () => `<html><body><table id="devices-tbody"><tr class="device-row" data-ip="10.0.0.50" data-mac="aa:bb:cc:dd:ee:88"></tr></table></body></html>`
+        };
+    };
+
+    await ctx.sandbox.setPrimaryDeviceIP('192.168.1.50', '10.0.0.50');
+
+    assert.equal(closeSidebarCalled, false, 'expected closeDeviceSidebar NOT to be called when primary IP changes');
+    assert.equal(sidebar.classList.contains('hidden'), false, 'expected sidebar to remain visible');
+});
+
 
 
 
