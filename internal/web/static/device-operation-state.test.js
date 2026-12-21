@@ -206,6 +206,11 @@ test('getNetworkColorKey maps common networks to expected theme colors and falls
   const customColor2 = getNetworkColorKey('Lab-VLAN-99');
   assert.equal(customColor1, customColor2);
   assert.notEqual(customColor1, 'neutral');
+
+  // Semiprivate must match server-rendered emerald and not collide with guestwifi (purple)
+  assert.equal(getNetworkColorKey('guestwifi'), 'purple');
+  assert.equal(getNetworkColorKey('semiprivate'), 'emerald');
+  assert.notEqual(getNetworkColorKey('semiprivate'), getNetworkColorKey('guestwifi'));
 });
 
 test('resolveDeviceRow resolves parent device-row when clicking subrow or child elements', () => {

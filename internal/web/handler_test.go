@@ -1940,3 +1940,12 @@ func TestSettingsTemplateScanExclusions(t *testing.T) {
 		}
 	}
 }
+
+func TestNetworkColorKeyAlignment(t *testing.T) {
+	if got := networkColorKey("guestwifi"); got != "purple" {
+		t.Errorf("networkColorKey(guestwifi) = %q, want purple", got)
+	}
+	if got := networkColorKey("semiprivate"); got != "emerald" {
+		t.Errorf("networkColorKey(semiprivate) = %q, want emerald", got)
+	}
+}
