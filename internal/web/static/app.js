@@ -3041,7 +3041,9 @@ async function refreshInPlace() {
     }
 
     // Preserve selected row across refresh
-    const selectedIp = document.querySelector('.device-row.selected-row')?.dataset?.ip;
+    const selectedRowEl = document.querySelector('.device-row.selected-row');
+    const selectedIp = selectedRowEl?.dataset?.ip;
+    const selectedMac = selectedRowEl?.dataset?.mac;
 
     document.getElementById('devices-tbody')?.replaceWith(freshRows);
     captureDefaultDeviceOrder();
@@ -3062,8 +3064,11 @@ async function refreshInPlace() {
     lastPageRefreshTime = Date.now();
     updateRefreshCountdown();
 
-    if (selectedIp) {
-        const rowToSelect = document.querySelector(`.device-row[data-ip="${CSS.escape(selectedIp)}"]`);
+    if (selectedIp || selectedMac) {
+        let rowToSelect = selectedIp ? document.querySelector(`.device-row[data-ip="${CSS.escape(selectedIp)}"]`) : null;
+        if (!rowToSelect && selectedMac) {
+            rowToSelect = document.querySelector(`.device-row[data-mac="${CSS.escape(selectedMac)}"]`);
+        }
         if (rowToSelect) {
             rowToSelect.classList.add('selected-row');
             const subrowToSelect = deviceOperationState.findSubrowForDeviceRow(rowToSelect, document);
@@ -5116,6 +5121,15 @@ async function setPrimaryDeviceIP(currentIP, targetIP) {
         const data = await res.json();
         if (data && data.success) {
             showToast(`Set ${targetIP} as primary IP`, 'success');
+            lastSidebarDeviceIp = targetIP;
+            const selectedRow = document.querySelector('.device-row.selected-row');
+            if (selectedRow) {
+                selectedRow.dataset.ip = targetIP;
+            }
+            const editIp = document.getElementById('sb-edit-ip');
+            if (editIp) {
+                editIp.value = targetIP;
+            }
             if (typeof refreshInPlace === 'function') {
                 await refreshInPlace();
             }
@@ -5142,6 +5156,17 @@ async function removeDeviceIPAttachment(currentIP, targetIP, purge = true) {
         const data = await res.json();
         if (data && data.success) {
             showToast(`IP ${targetIP} removed and history purged`, 'success');
+            if (data.data?.ip) {
+                lastSidebarDeviceIp = data.data.ip;
+                const selectedRow = document.querySelector('.device-row.selected-row');
+                if (selectedRow) {
+                    selectedRow.dataset.ip = data.data.ip;
+                }
+                const editIp = document.getElementById('sb-edit-ip');
+                if (editIp) {
+                    editIp.value = data.data.ip;
+                }
+            }
             if (typeof refreshInPlace === 'function') {
                 await refreshInPlace();
             }
