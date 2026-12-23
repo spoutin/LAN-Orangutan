@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -225,12 +226,12 @@ func openWrtCheckRedirect(req *http.Request, via []*http.Request) error {
 var (
 	routerVerifiedTransport = &http.Transport{
 		MaxIdleConns:        16,
-		IdleConnTimeout:     60 * time.Second,
+		IdleConnTimeout:     4 * time.Second,
 		TLSHandshakeTimeout: 10 * time.Second,
 	}
 	routerInsecureTransport = &http.Transport{
 		MaxIdleConns:        16,
-		IdleConnTimeout:     60 * time.Second,
+		IdleConnTimeout:     4 * time.Second,
 		TLSHandshakeTimeout: 10 * time.Second,
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
 	}
@@ -243,6 +244,82 @@ func routerTransport(verifySSL bool) *http.Transport {
 	return routerInsecureTransport
 }
 
+func isTransientRouterError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	errStr := strings.ToLower(err.Error())
+	if strings.Contains(errStr, "eof") ||
+		strings.Contains(errStr, "connection reset") ||
+		strings.Contains(errStr, "broken pipe") ||
+		strings.Contains(errStr, "connection refused") ||
+		strings.Contains(errStr, "tls handshake timeout") ||
+		strings.Contains(errStr, "server closed idle connection") {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	return false
+}
+
+func doRouterRequestWithRetry(ctx context.Context, client *http.Client, makeReq func() (*http.Request, error)) (*http.Response, error) {
+	const maxAttempts = 3
+	var lastErr error
+
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+
+		req, err := makeReq()
+		if err != nil {
+			return nil, err
+		}
+
+		if attempt > 1 {
+			// Force closing connection on retry to avoid picking another stale keep-alive socket
+			req.Close = true
+		}
+
+		resp, err := client.Do(req)
+		if err == nil {
+			if (resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout) && attempt < maxAttempts {
+				resp.Body.Close()
+				backoff := time.Duration(attempt*250) * time.Millisecond
+				logging.GlobalBuffer.Add("warn", fmt.Sprintf("[router] %s returned HTTP %d; retrying in %v (attempt %d/%d)", req.URL.Path, resp.StatusCode, backoff, attempt, maxAttempts))
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(backoff):
+				}
+				continue
+			}
+			return resp, nil
+		}
+
+		lastErr = err
+		if attempt < maxAttempts && isTransientRouterError(err) {
+			backoff := time.Duration(attempt*250) * time.Millisecond
+			logging.GlobalBuffer.Add("warn", fmt.Sprintf("[router] %s failed with transient error: %v; retrying in %v (attempt %d/%d)", req.URL.Path, err, backoff, attempt, maxAttempts))
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(backoff):
+			}
+			continue
+		}
+
+		return nil, err
+	}
+
+	return nil, lastErr
+}
+
 // FetchOpenWrtDHCP contacts the OpenWrt router to retrieve active leases and static reservations.
 func FetchOpenWrtDHCP(ctx context.Context, cfg config.OpenWrtConfig) (leases []types.Device, reservations []types.Device, err error) {
 	baseURL := strings.TrimRight(strings.TrimSpace(cfg.URL), "/")
@@ -253,14 +330,15 @@ func FetchOpenWrtDHCP(ctx context.Context, cfg config.OpenWrtConfig) (leases []t
 	}
 
 	// 1. Fetch Active Leases
-	reqLeases, err := http.NewRequestWithContext(ctx, "GET", baseURL+"/api/v3/dhcp/leases", nil)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create leases request: %w", err)
-	}
-	reqLeases.Header.Set("Authorization", "Bearer "+cfg.APIToken)
-	reqLeases.Header.Set("Accept", "application/json")
-
-	respLeases, err := client.Do(reqLeases)
+	respLeases, err := doRouterRequestWithRetry(ctx, client, func() (*http.Request, error) {
+		r, err := http.NewRequestWithContext(ctx, "GET", baseURL+"/api/v3/dhcp/leases", nil)
+		if err != nil {
+			return nil, err
+		}
+		r.Header.Set("Authorization", "Bearer "+cfg.APIToken)
+		r.Header.Set("Accept", "application/json")
+		return r, nil
+	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to execute leases request: %w", err)
 	}
@@ -320,14 +398,15 @@ func FetchOpenWrtDHCP(ctx context.Context, cfg config.OpenWrtConfig) (leases []t
 	}
 
 	// 2. Fetch Static Reservations (Hosts)
-	reqHosts, err := http.NewRequestWithContext(ctx, "GET", baseURL+"/api/v3/dhcp/hosts", nil)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create hosts request: %w", err)
-	}
-	reqHosts.Header.Set("Authorization", "Bearer "+cfg.APIToken)
-	reqHosts.Header.Set("Accept", "application/json")
-
-	respHosts, err := client.Do(reqHosts)
+	respHosts, err := doRouterRequestWithRetry(ctx, client, func() (*http.Request, error) {
+		r, err := http.NewRequestWithContext(ctx, "GET", baseURL+"/api/v3/dhcp/hosts", nil)
+		if err != nil {
+			return nil, err
+		}
+		r.Header.Set("Authorization", "Bearer "+cfg.APIToken)
+		r.Header.Set("Accept", "application/json")
+		return r, nil
+	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to execute hosts request: %w", err)
 	}
@@ -599,14 +678,15 @@ func FetchOPNsenseDHCP(ctx context.Context, cfg config.OPNsenseConfig) (leases [
 	searchBody := []byte(`{"current": 1, "rowCount": -1}`)
 
 	// 1. Fetch Kea Leases
-	reqLeases, err := http.NewRequestWithContext(ctx, "POST", baseURL+"/api/kea/leases4/search", bytes.NewReader(searchBody))
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to create leases request: %w", err)
-	}
-	reqLeases.SetBasicAuth(cfg.APIKey, cfg.APISecret)
-	reqLeases.Header.Set("Content-Type", "application/json")
-
-	respLeases, err := client.Do(reqLeases)
+	respLeases, err := doRouterRequestWithRetry(ctx, client, func() (*http.Request, error) {
+		r, err := http.NewRequestWithContext(ctx, "POST", baseURL+"/api/kea/leases4/search", bytes.NewReader(searchBody))
+		if err != nil {
+			return nil, err
+		}
+		r.SetBasicAuth(cfg.APIKey, cfg.APISecret)
+		r.Header.Set("Content-Type", "application/json")
+		return r, nil
+	})
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to execute leases request: %w", err)
 	}
@@ -669,14 +749,15 @@ func FetchOPNsenseDHCP(ctx context.Context, cfg config.OPNsenseConfig) (leases [
 	}
 
 	// 2. Fetch Kea Reservations
-	reqReservations, err := http.NewRequestWithContext(ctx, "POST", baseURL+"/api/kea/dhcpv4/searchReservation", bytes.NewReader(searchBody))
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to create reservations request: %w", err)
-	}
-	reqReservations.SetBasicAuth(cfg.APIKey, cfg.APISecret)
-	reqReservations.Header.Set("Content-Type", "application/json")
-
-	respReservations, err := client.Do(reqReservations)
+	respReservations, err := doRouterRequestWithRetry(ctx, client, func() (*http.Request, error) {
+		r, err := http.NewRequestWithContext(ctx, "POST", baseURL+"/api/kea/dhcpv4/searchReservation", bytes.NewReader(searchBody))
+		if err != nil {
+			return nil, err
+		}
+		r.SetBasicAuth(cfg.APIKey, cfg.APISecret)
+		r.Header.Set("Content-Type", "application/json")
+		return r, nil
+	})
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to execute reservations request: %w", err)
 	}
@@ -721,40 +802,41 @@ func FetchOPNsenseDHCP(ctx context.Context, cfg config.OPNsenseConfig) (leases [
 	}
 
 	// 3. Fetch OPNsense ARP Table as supplementary leases/devices
-	reqArp, err := http.NewRequestWithContext(ctx, "GET", baseURL+"/api/diagnostics/interface/getArp", nil)
-	if err != nil {
-		logging.GlobalBuffer.Add("warn", fmt.Sprintf("[router] OPNsense getArp request creation failed: %v", err))
-	} else {
-		reqArp.SetBasicAuth(cfg.APIKey, cfg.APISecret)
-		respArp, err := client.Do(reqArp)
+	respArp, err := doRouterRequestWithRetry(ctx, client, func() (*http.Request, error) {
+		r, err := http.NewRequestWithContext(ctx, "GET", baseURL+"/api/diagnostics/interface/getArp", nil)
 		if err != nil {
-			logging.GlobalBuffer.Add("warn", fmt.Sprintf("[router] OPNsense getArp request failed: %v", err))
+			return nil, err
+		}
+		r.SetBasicAuth(cfg.APIKey, cfg.APISecret)
+		return r, nil
+	})
+	if err != nil {
+		logging.GlobalBuffer.Add("warn", fmt.Sprintf("[router] OPNsense getArp request failed: %v", err))
+	} else {
+		if respArp.StatusCode != http.StatusOK {
+			logging.GlobalBuffer.Add("warn", fmt.Sprintf("[router] OPNsense getArp returned HTTP %d %s", respArp.StatusCode, respArp.Status))
+			respArp.Body.Close()
 		} else {
-			if respArp.StatusCode != http.StatusOK {
-				logging.GlobalBuffer.Add("warn", fmt.Sprintf("[router] OPNsense getArp returned HTTP %d %s", respArp.StatusCode, respArp.Status))
-				respArp.Body.Close()
+			var rawArp []opnSenseArp
+			decodeErr := json.NewDecoder(respArp.Body).Decode(&rawArp)
+			respArp.Body.Close()
+			if decodeErr != nil {
+				logging.GlobalBuffer.Add("warn", fmt.Sprintf("[router] OPNsense getArp decode failed: %v", decodeErr))
 			} else {
-				var rawArp []opnSenseArp
-				decodeErr := json.NewDecoder(respArp.Body).Decode(&rawArp)
-				respArp.Body.Close()
-				if decodeErr != nil {
-					logging.GlobalBuffer.Add("warn", fmt.Sprintf("[router] OPNsense getArp decode failed: %v", decodeErr))
-				} else {
-					for _, ra := range rawArp {
-						if ra.IP == "" {
-							continue
-						}
-						vendor := GetMACVendor(ra.MAC)
-						arpEntries = append(arpEntries, types.Device{
-							IP:              ra.IP,
-							MAC:             ra.MAC,
-							Hostname:        ra.Hostname,
-							Vendor:          vendor,
-							Type:            Classify(vendor, ra.Hostname, nil),
-							RouterSource:    "OPNsense",
-							RouterInterface: formatRouterInterface(ra.Intf, ra.IntfDescription),
-						})
+				for _, ra := range rawArp {
+					if ra.IP == "" {
+						continue
 					}
+					vendor := GetMACVendor(ra.MAC)
+					arpEntries = append(arpEntries, types.Device{
+						IP:              ra.IP,
+						MAC:             ra.MAC,
+						Hostname:        ra.Hostname,
+						Vendor:          vendor,
+						Type:            Classify(vendor, ra.Hostname, nil),
+						RouterSource:    "OPNsense",
+						RouterInterface: formatRouterInterface(ra.Intf, ra.IntfDescription),
+					})
 				}
 			}
 		}
