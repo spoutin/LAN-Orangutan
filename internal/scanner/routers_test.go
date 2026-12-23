@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1493,14 +1494,13 @@ func TestFetchOPNsenseNetFlow_SurfacesReadAllError(t *testing.T) {
 }
 
 func TestFetchOPNsenseDHCP_RetriesOnTransientEOF(t *testing.T) {
-	var leaseAttempts int
-	var resAttempts int
+	var leaseAttempts atomic.Int32
+	var resAttempts atomic.Int32
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/kea/leases4/search":
-			leaseAttempts++
-			if leaseAttempts == 1 {
+			if leaseAttempts.Add(1) == 1 {
 				// Hijack and close TCP socket immediately to produce an EOF error
 				if hj, ok := w.(http.Hijacker); ok {
 					conn, _, err := hj.Hijack()
@@ -1522,8 +1522,7 @@ func TestFetchOPNsenseDHCP_RetriesOnTransientEOF(t *testing.T) {
 				},
 			})
 		case "/api/kea/dhcpv4/searchReservation":
-			resAttempts++
-			if resAttempts == 1 {
+			if resAttempts.Add(1) == 1 {
 				// Hijack and close socket to test reservation endpoint retry
 				if hj, ok := w.(http.Hijacker); ok {
 					conn, _, err := hj.Hijack()
@@ -1562,11 +1561,11 @@ func TestFetchOPNsenseDHCP_RetriesOnTransientEOF(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected FetchOPNsenseDHCP to succeed after transient EOF retries, got: %v", err)
 	}
-	if leaseAttempts < 2 {
-		t.Errorf("expected at least 2 attempts for leases, got %d", leaseAttempts)
+	if leaseAttempts.Load() < 2 {
+		t.Errorf("expected at least 2 attempts for leases, got %d", leaseAttempts.Load())
 	}
-	if resAttempts < 2 {
-		t.Errorf("expected at least 2 attempts for reservations, got %d", resAttempts)
+	if resAttempts.Load() < 2 {
+		t.Errorf("expected at least 2 attempts for reservations, got %d", resAttempts.Load())
 	}
 	if len(leases) != 1 || leases[0].IP != "192.168.1.150" {
 		t.Errorf("unexpected leases result: %+v", leases)
@@ -1577,9 +1576,9 @@ func TestFetchOPNsenseDHCP_RetriesOnTransientEOF(t *testing.T) {
 }
 
 func TestFetchOPNsenseDHCP_DoesNotRetryOnAuthFailure(t *testing.T) {
-	var attempts int
+	var attempts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		attempts++
+		attempts.Add(1)
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 	}))
 	defer server.Close()
@@ -1593,16 +1592,16 @@ func TestFetchOPNsenseDHCP_DoesNotRetryOnAuthFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error on 401 Unauthorized, got nil")
 	}
-	if attempts != 1 {
-		t.Errorf("expected exactly 1 attempt on 401 Unauthorized, got %d", attempts)
+	if attempts.Load() != 1 {
+		t.Errorf("expected exactly 1 attempt on 401 Unauthorized, got %d", attempts.Load())
 	}
 }
 
 func TestFetchOPNsenseDHCP_ExhaustsRetriesOnPersistentEOF(t *testing.T) {
-	var attempts int
+	var attempts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/kea/leases4/search" {
-			attempts++
+			attempts.Add(1)
 			if hj, ok := w.(http.Hijacker); ok {
 				conn, _, err := hj.Hijack()
 				if err == nil {
@@ -1625,8 +1624,8 @@ func TestFetchOPNsenseDHCP_ExhaustsRetriesOnPersistentEOF(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when EOF persists, got nil")
 	}
-	if attempts != 3 {
-		t.Errorf("expected exactly 3 attempts before exhausting retries, got %d", attempts)
+	if attempts.Load() != 3 {
+		t.Errorf("expected exactly 3 attempts before exhausting retries, got %d", attempts.Load())
 	}
 	if !strings.Contains(err.Error(), "failed to execute leases request") {
 		t.Errorf("expected leases request failure message, got: %v", err)
