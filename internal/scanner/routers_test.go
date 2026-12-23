@@ -1491,3 +1491,144 @@ func TestFetchOPNsenseNetFlow_SurfacesReadAllError(t *testing.T) {
 		t.Fatal("expected FetchOPNsenseNetFlow to return an error when response body read fails")
 	}
 }
+
+func TestFetchOPNsenseDHCP_RetriesOnTransientEOF(t *testing.T) {
+	var leaseAttempts int
+	var resAttempts int
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/kea/leases4/search":
+			leaseAttempts++
+			if leaseAttempts == 1 {
+				// Hijack and close TCP socket immediately to produce an EOF error
+				if hj, ok := w.(http.Hijacker); ok {
+					conn, _, err := hj.Hijack()
+					if err == nil {
+						_ = conn.Close()
+						return
+					}
+				}
+				panic(http.ErrAbortHandler)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"rows": []map[string]interface{}{
+					{
+						"address":  "192.168.1.150",
+						"hwaddr":   "00:11:22:33:44:aa",
+						"hostname": "test-retry-lease",
+					},
+				},
+			})
+		case "/api/kea/dhcpv4/searchReservation":
+			resAttempts++
+			if resAttempts == 1 {
+				// Hijack and close socket to test reservation endpoint retry
+				if hj, ok := w.(http.Hijacker); ok {
+					conn, _, err := hj.Hijack()
+					if err == nil {
+						_ = conn.Close()
+						return
+					}
+				}
+				panic(http.ErrAbortHandler)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"rows": []map[string]interface{}{
+					{
+						"ip_address": "192.168.1.200",
+						"hwaddr":     "00:11:22:33:44:bb",
+						"hostname":   "test-retry-res",
+					},
+				},
+			})
+		case "/api/diagnostics/interface/getArp":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode([]map[string]interface{}{})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	leases, reservations, _, err := FetchOPNsenseDHCP(context.Background(), config.OPNsenseConfig{
+		Enable:    true,
+		URL:       server.URL,
+		APIKey:    "k",
+		APISecret: "s",
+	})
+	if err != nil {
+		t.Fatalf("expected FetchOPNsenseDHCP to succeed after transient EOF retries, got: %v", err)
+	}
+	if leaseAttempts < 2 {
+		t.Errorf("expected at least 2 attempts for leases, got %d", leaseAttempts)
+	}
+	if resAttempts < 2 {
+		t.Errorf("expected at least 2 attempts for reservations, got %d", resAttempts)
+	}
+	if len(leases) != 1 || leases[0].IP != "192.168.1.150" {
+		t.Errorf("unexpected leases result: %+v", leases)
+	}
+	if len(reservations) != 1 || reservations[0].IP != "192.168.1.200" {
+		t.Errorf("unexpected reservations result: %+v", reservations)
+	}
+}
+
+func TestFetchOPNsenseDHCP_DoesNotRetryOnAuthFailure(t *testing.T) {
+	var attempts int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	}))
+	defer server.Close()
+
+	_, _, _, err := FetchOPNsenseDHCP(context.Background(), config.OPNsenseConfig{
+		Enable:    true,
+		URL:       server.URL,
+		APIKey:    "bad",
+		APISecret: "creds",
+	})
+	if err == nil {
+		t.Fatal("expected error on 401 Unauthorized, got nil")
+	}
+	if attempts != 1 {
+		t.Errorf("expected exactly 1 attempt on 401 Unauthorized, got %d", attempts)
+	}
+}
+
+func TestFetchOPNsenseDHCP_ExhaustsRetriesOnPersistentEOF(t *testing.T) {
+	var attempts int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/kea/leases4/search" {
+			attempts++
+			if hj, ok := w.(http.Hijacker); ok {
+				conn, _, err := hj.Hijack()
+				if err == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+			panic(http.ErrAbortHandler)
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	_, _, _, err := FetchOPNsenseDHCP(context.Background(), config.OPNsenseConfig{
+		Enable:    true,
+		URL:       server.URL,
+		APIKey:    "k",
+		APISecret: "s",
+	})
+	if err == nil {
+		t.Fatal("expected error when EOF persists, got nil")
+	}
+	if attempts != 3 {
+		t.Errorf("expected exactly 3 attempts before exhausting retries, got %d", attempts)
+	}
+	if !strings.Contains(err.Error(), "failed to execute leases request") {
+		t.Errorf("expected leases request failure message, got: %v", err)
+	}
+}
